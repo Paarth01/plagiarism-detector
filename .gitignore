@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Large binary excluded from version control -- download separately,
+# see benchmarks/run_jplag_benchmark.py's docstring for the curl command
+benchmarks/jplag.jar
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Generated reports (regenerate via reports/html_report.py, don't commit)
+report.html
+/tmp/
