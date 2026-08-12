@@ -51,26 +51,13 @@ now (the sandbox this project was built in didn't).
 - [ ] Update `README.md`'s Phase 5 section with real results, following
       the exact table format already used for the PDG results.
 
-## 3. Optional: LLM-style-detection classifier
+## 3. ~~Optional: LLM-style-detection classifier~~ DONE
 
-Not required for the project to be "done" — this adds a different,
-complementary capability (flagging AI-generated *style*), not a fix to
-the core similarity-matching gap. Only build if you want it.
-
-- [ ] Features: identifier naming entropy, comment density, cyclomatic
-      complexity, formatting regularity (see the conversation history /
-      README's "What this tool does NOT attempt to solve" section for
-      the original design discussion)
-- [ ] No network dependency — pure Python + scikit-learn, buildable
-      immediately
-- [ ] Needs a small labeled dataset (a few dozen human vs. LLM-generated
-      solutions to the same problems) to calibrate against — build this
-      yourself or synthesize it by prompting an LLM for solutions to
-      problems you already have human solutions for
-- [ ] Keep the framing honest in any README section you add: this
-      detects "does this code's style look AI-generated," not "did this
-      code come from the same source as another submission" — a
-      genuinely different signal from everything else in this repo
+Built. See `core/style_features.py`, `scoring/style_score.py`, and the
+"Stylometric layer" section in README.md for what's tested vs.
+illustrative-only. If you want to take this further (real calibration),
+that needs a real labeled dataset — see the honest scope note in
+`scoring/style_score.py`'s module docstring for exactly what's missing.
 
 ## 4. Nice-to-haves (not required)
 
