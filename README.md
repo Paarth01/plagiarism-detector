@@ -42,6 +42,41 @@ builds toward the layers that catch what the baseline misses.
       (needs Hugging Face model weights, unreachable from this sandbox's
       network allowlist). Documented as future work below with exact
       steps to build it locally via Claude Code.
+- [x] **Stylometric feature extraction** — identifier naming stats,
+      comment/docstring density, cyclomatic complexity, formatting
+      regularity (`core/style_features.py`) — an ADJACENT capability to
+      similarity detection, not a fix for the LLM-plagiarism gap; see
+      honest scope note below and in the module itself.
+
+## Stylometric layer: what's tested vs. what's illustrative-only
+
+This exists because of the earlier documented gap: LLM-generated code
+plagiarism can't be caught by source-matching (there's no source to
+match). A stylometric layer detects a *different* signal — whether code's
+*style* looks AI-typical — which is adjacent, not equivalent.
+
+**What's real and tested** (`tests/test_style.py`): the feature extraction
+itself. Cyclomatic complexity, docstring ratio, snake_case ratio, and
+identifier-length entropy are computed deterministically and verified
+against known inputs — e.g. an `if/elif/else` correctly measures
+complexity 3, straight-line code measures 1.
+
+**What's explicitly NOT validated** (`scoring/style_score.py`'s
+`ai_likelihood_score()`): the feature *weights*. Building a real
+classifier needs a labeled paired dataset (real human code + real
+LLM-paraphrased versions of the same code) — the 2025 research cited
+above builds exactly such a dataset at ~100k-snippet scale. This project
+has no such dataset. The weights here were hand-picked to separate 4
+illustrative samples this project's own author wrote *deliberately
+differently* (`data/style_samples/` — 2 terse/undocumented, 2
+verbose/docstring-heavy) to prove the pipeline mechanics work end-to-end.
+That's a mechanics test, not an accuracy benchmark, and the code and
+tests say so explicitly rather than letting the passing tests imply more
+than they prove. Presenting `ai_likelihood_score()`'s output as a
+calibrated probability anywhere (a report, an interview) would be
+overclaiming — the honest claim is "the pipeline runs and the signal
+points the right direction on illustrative examples," not "this detects
+AI-generated code."
 
 ## Phase 5: PDG layer results
 
