@@ -1,0 +1,100 @@
+"""
+Tests for core/fragment_extraction.py, core/github_search.py, and
+scoring/public_source_check.py.
+
+Deliberately scoped: none of these tests make a real GitHub API call.
+This project has no GitHub token to test with in its dev sandbox, and a
+test suite that silently skips or fakes network calls would be exactly
+the kind of "looks tested but isn't" gap this project's own CLAUDE.md
+warns against. What IS tested here: fragment selection logic
+(deterministic, verifiable) and the not-configured/error paths (which
+must degrade honestly, not silently).
+"""
+
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
+sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
+
+from fragment_extraction import extract_search_fragments
+from github_search import search_fragment, is_configured
+from public_source_check import check_public_source
+
+FIXTURES = Path(__file__).parent.parent / "data" / "obfuscation_tests"
+
+
+def test_fragment_extraction_skips_boilerplate():
+    src = "import os\nfrom pathlib import Path\n\ndef f(): pass\n"
+    fragments = extract_search_fragments(src)
+    texts = [f.text for f in fragments]
+    assert not any(t.startswith("import") or t.startswith("from") for t in texts)
+
+
+def test_fragment_extraction_picks_descriptive_function_signatures():
+    src = "def calculate_shipping_cost(weight, distance):\n    return weight + distance\n"
+    fragments = extract_search_fragments(src)
+    assert any("calculate_shipping_cost" in f.text for f in fragments)
+
+
+def test_fragment_extraction_picks_unusual_string_literals():
+    src = 'def f(x):\n    raise ValueError("Package exceeds maximum weight limit of 50kg")\n'
+    fragments = extract_search_fragments(src)
+    assert any("Package exceeds maximum weight limit" in f.text for f in fragments)
+
+
+def test_fragment_extraction_respects_max_fragments():
+    src = "\n".join(f'def very_descriptive_function_name_{i}(a, b, c):\n    return a + b + c' for i in range(20))
+    fragments = extract_search_fragments(src, max_fragments=3)
+    assert len(fragments) <= 3
+
+
+def test_fragment_extraction_deduplicates():
+    src = "def f():\n    x = 1\n\ndef g():\n    x = 1\n"  # identical short lines, won't pass length filter anyway
+    fragments = extract_search_fragments(src)
+    texts = [f.text for f in fragments]
+    assert len(texts) == len(set(texts))
+
+
+def test_search_without_token_returns_honest_error_not_empty_result():
+    """
+    Critical correctness property: with no GITHUB_TOKEN set, the search
+    must return an explicit error, NOT an empty match list. An empty
+    list would be indistinguishable from 'searched and found nothing' --
+    which is a categorically different (and misleading) result from
+    'never actually searched.'
+    """
+    old_token = os.environ.pop("GITHUB_TOKEN", None)
+    try:
+        result = search_fragment("some fragment text")
+        assert result.error is not None
+        assert result.matches == []
+        assert "not configured" in result.error.lower()
+    finally:
+        if old_token is not None:
+            os.environ["GITHUB_TOKEN"] = old_token
+
+
+def test_is_configured_reflects_env_var():
+    old_token = os.environ.pop("GITHUB_TOKEN", None)
+    try:
+        assert is_configured() is False
+        os.environ["GITHUB_TOKEN"] = "fake-token-for-testing"
+        assert is_configured() is True
+    finally:
+        os.environ.pop("GITHUB_TOKEN", None)
+        if old_token is not None:
+            os.environ["GITHUB_TOKEN"] = old_token
+
+
+def test_check_public_source_degrades_honestly_without_token():
+    old_token = os.environ.pop("GITHUB_TOKEN", None)
+    try:
+        result = check_public_source(str(FIXTURES / "original.py"))
+        assert result.configured is False
+        assert result.fragments_checked == []
+        assert result.total_matches == 0
+    finally:
+        if old_token is not None:
+            os.environ["GITHUB_TOKEN"] = old_token

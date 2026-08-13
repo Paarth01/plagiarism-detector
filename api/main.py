@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "reports"))
 from batch_analysis import run_batch_analysis  # noqa: E402
 from html_report import generate_html_report    # noqa: E402
 from design_tokens import page_shell            # noqa: E402
+from public_source_check import check_public_source  # noqa: E402
 
 app = FastAPI(title="Winnow — Code Similarity Detector", version="2.0.0")
 
@@ -91,10 +92,10 @@ UPLOAD_BODY = """
     }
   </style>
 
-  <!-- Upload -->
-  <section class="panel" style="padding: 32px; max-width: 560px; margin: 0 auto 80px;">
-    <h2 style="font-size:18px; margin-bottom:6px;">Run a comparison</h2>
-    <p style="color:var(--body); font-size:14px; margin-bottom:20px;">Upload 2 or more .py submissions.</p>
+  <!-- Upload: peer comparison -->
+  <section class="panel" style="padding: 32px; max-width: 560px; margin: 0 auto 32px;">
+    <h2 style="font-size:18px; margin-bottom:6px;">Compare submissions</h2>
+    <p style="color:var(--body); font-size:14px; margin-bottom:20px;">Upload 2 or more .py files to check them against each other.</p>
 
     <form id="upload-form">
       <label class="dropzone" id="dropzone" style="display:block; border:2px dashed var(--hairline); border-radius: var(--r-lg); padding: 32px; text-align:center; cursor:pointer; transition: border-color 0.15s;">
@@ -105,6 +106,25 @@ UPLOAD_BODY = """
       <ul id="file-list" style="margin-top:12px; font-size:13px; padding:0; list-style:none;"></ul>
       <button type="submit" id="submit-btn" class="btn btn-primary" style="width:100%; justify-content:center; margin-top:16px;" disabled>Run Analysis</button>
       <div id="status" style="margin-top:12px; font-size:13px; color:var(--primary); text-align:center;"></div>
+    </form>
+  </section>
+
+  <!-- Upload: single-file public source check -->
+  <section class="panel" style="padding: 32px; max-width: 560px; margin: 0 auto 80px;">
+    <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
+      <h2 style="font-size:18px;">Check one file against public GitHub</h2>
+    </div>
+    <p style="color:var(--body); font-size:14px; margin-bottom:12px;">
+      Checks a few distinctive lines from a single file against GitHub's public code index.
+      Not a database of "the internet" or academic papers — see the report for exactly what this does and doesn't cover.
+    </p>
+    <form id="single-form">
+      <label class="dropzone" id="single-dropzone" style="display:block; border:2px dashed var(--hairline); border-radius: var(--r-lg); padding: 24px; text-align:center; cursor:pointer; transition: border-color 0.15s;">
+        <input type="file" id="single-file-input" name="file" accept=".py" style="display:none;">
+        <div style="font-family: var(--font-mono); font-size: 13px; color: var(--body);" id="single-dz-text">Click or drag one .py file here</div>
+      </label>
+      <button type="submit" id="single-submit-btn" class="btn btn-primary" style="width:100%; justify-content:center; margin-top:16px;" disabled>Check Against GitHub</button>
+      <div id="single-status" style="margin-top:12px; font-size:13px; color:var(--primary); text-align:center;"></div>
     </form>
   </section>
 
@@ -185,6 +205,56 @@ UPLOAD_BODY = """
       submitBtn.disabled = false;
     }
   });
+
+  // Single-file public source check form
+  const singleInput = document.getElementById('single-file-input');
+  const singleDropzone = document.getElementById('single-dropzone');
+  const singleSubmitBtn = document.getElementById('single-submit-btn');
+  const singleStatus = document.getElementById('single-status');
+  let singleFile = null;
+
+  singleInput.addEventListener('change', (e) => {
+    singleFile = e.target.files[0] || null;
+    document.getElementById('single-dz-text').textContent = singleFile ? singleFile.name : 'Click or drag one .py file here';
+    singleSubmitBtn.disabled = !singleFile;
+  });
+  singleDropzone.addEventListener('dragover', (e) => { e.preventDefault(); singleDropzone.style.borderColor = 'var(--primary)'; });
+  singleDropzone.addEventListener('dragleave', () => { singleDropzone.style.borderColor = 'var(--hairline)'; });
+  singleDropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    singleDropzone.style.borderColor = 'var(--hairline)';
+    const f = Array.from(e.dataTransfer.files).find(f => f.name.endsWith('.py'));
+    if (f) {
+      singleFile = f;
+      document.getElementById('single-dz-text').textContent = f.name;
+      singleSubmitBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('single-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!singleFile) return;
+    singleSubmitBtn.disabled = true;
+    singleStatus.textContent = 'Checking against public GitHub (this takes a few seconds due to rate limits)...';
+
+    const formData = new FormData();
+    formData.append('file', singleFile);
+
+    try {
+      const res = await fetch('/check-public-source', { method: 'POST', body: formData });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || 'Check failed');
+      }
+      const html = await res.text();
+      document.open();
+      document.write(html);
+      document.close();
+    } catch (err) {
+      singleStatus.textContent = 'Error: ' + err.message;
+      singleSubmitBtn.disabled = false;
+    }
+  });
 </script>
 """
 
@@ -236,6 +306,98 @@ async def analyze(files: List[UploadFile] = File(...)):
 
         html = generate_html_report(batch, title="Code Similarity Report")
         return HTMLResponse(content=html)
+
+
+@app.post("/check-public-source", response_class=HTMLResponse)
+async def check_public_source_endpoint(file: UploadFile = File(...)):
+    if not file.filename.endswith(".py"):
+        raise HTTPException(status_code=400, detail="Only .py files are supported.")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dest = Path(tmpdir) / file.filename
+        content = await file.read()
+        dest.write_bytes(content)
+
+        try:
+            result = check_public_source(str(dest))
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Check failed: {e}")
+
+        html = render_public_source_report(result, file.filename)
+        return HTMLResponse(content=html)
+
+
+def render_public_source_report(result, filename: str) -> str:
+    import html as html_lib
+
+    if not result.configured:
+        body = f"""
+        <nav class="nav">
+          <div class="wordmark"><span class="dot"></span>Winnow</div>
+          <a href="/" class="btn btn-ghost" style="font-size:13px; padding:8px 16px;">New comparison</a>
+        </nav>
+        <main style="max-width:640px; margin:0 auto; padding:96px 24px; text-align:center;">
+          <div class="verdict-badge review" style="margin-bottom:20px;">Not configured</div>
+          <h1 style="font-size:22px; margin-bottom:12px;">Public source check is disabled</h1>
+          <p style="color:var(--body); font-size:14px;">
+            This feature needs a GitHub personal access token (<code>GITHUB_TOKEN</code>) set on the server
+            to query GitHub's code search API. It hasn't been configured on this deployment yet.
+          </p>
+        </main>
+        """
+        return page_shell("Winnow — Public Source Check", body)
+
+    rows = []
+    for frag, res in zip(result.fragments_checked, result.search_results):
+        frag_text = html_lib.escape(frag.text[:80])
+        if res.error:
+            rows.append(f"""
+            <div class="panel" style="padding:16px; margin-bottom:12px;">
+              <div class="mono" style="font-size:12px; color:var(--muted); margin-bottom:6px;">L{frag.line_number} &middot; {html_lib.escape(frag.reason)}</div>
+              <div class="code-block mono" style="font-size:13px; margin-bottom:8px;">{frag_text}</div>
+              <div style="font-size:13px; color:var(--verdict-blatant);">{html_lib.escape(res.error)}</div>
+            </div>""")
+        elif res.matches:
+            links = "".join(
+                f'<div style="margin-top:6px;"><a href="{html_lib.escape(m.html_url)}" target="_blank">{html_lib.escape(m.repo)}/{html_lib.escape(m.path)}</a></div>'
+                for m in res.matches
+            )
+            rows.append(f"""
+            <div class="panel" style="padding:16px; margin-bottom:12px; border-color:var(--verdict-review);">
+              <div class="mono" style="font-size:12px; color:var(--muted); margin-bottom:6px;">L{frag.line_number} &middot; {html_lib.escape(frag.reason)}</div>
+              <div class="code-block mono" style="font-size:13px; margin-bottom:8px;">{frag_text}</div>
+              <div style="font-size:12px; color:var(--muted); margin-bottom:4px;">Found on public GitHub:</div>
+              {links}
+            </div>""")
+        else:
+            rows.append(f"""
+            <div class="panel" style="padding:16px; margin-bottom:12px;">
+              <div class="mono" style="font-size:12px; color:var(--muted); margin-bottom:6px;">L{frag.line_number} &middot; {html_lib.escape(frag.reason)}</div>
+              <div class="code-block mono" style="font-size:13px; margin-bottom:8px;">{frag_text}</div>
+              <div style="font-size:13px; color:var(--verdict-clean);">No public matches found</div>
+            </div>""")
+
+    body = f"""
+    <nav class="nav">
+      <div class="wordmark"><span class="dot"></span>Winnow</div>
+      <a href="/" class="btn btn-ghost" style="font-size:13px; padding:8px 16px;">New comparison</a>
+    </nav>
+    <main style="max-width:760px; margin:0 auto; padding:48px 24px 96px;">
+      <h1 style="font-size:24px; margin-bottom:8px;">Public source check</h1>
+      <p style="color:var(--body); font-size:14px; margin-bottom:8px;">{html_lib.escape(filename)}</p>
+      <div class="stat-callout" style="margin-bottom:32px;">
+        <span class="dot"></span>{len(result.fragments_checked)} fragments checked against public GitHub &middot; {result.total_matches} matches
+      </div>
+      <p style="color:var(--muted); font-size:13px; margin-bottom:24px; max-width:600px;">
+        This checks a handful of distinctive lines against GitHub's public code index only —
+        not "the internet," not academic papers, not private repositories. GitHub's search API
+        is rate-limited to 10 requests/minute, so only the most distinctive fragments in this
+        file were checked, not every line.
+      </p>
+      {"".join(rows)}
+    </main>
+    """
+    return page_shell("Winnow — Public Source Check", body)
 
 
 if __name__ == "__main__":
