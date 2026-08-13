@@ -178,6 +178,29 @@ python3 api/main.py
 down after inactivity; the first request after idling can take ~30-60s
 while it spins back up. This is expected behavior, not a bug in the app.
 
+## Feature: single-file public-source check
+
+Separate from the peer-to-peer `/analyze` flow — checks ONE uploaded file
+against GitHub's public code search, not "the internet" or academic
+papers (no such database exists that this project has access to; see
+the "What this tool does NOT attempt to solve" section above for why
+that distinction matters).
+
+**To turn this on**, set a `GITHUB_TOKEN` environment variable on your
+Render service (Dashboard -> your service -> Environment -> Add
+Environment Variable). Generate a token at `github.com/settings/tokens`
+with no special scopes needed (public code search only requires
+authentication for rate-limit purposes, not permissions). Without this
+variable set, the feature stays visibly disabled with a clear message —
+it does not silently fail or return fake results.
+
+**Real, tested constraints** (confirmed empirically during development,
+not assumed from docs): GitHub's code search API allows 10
+requests/minute even when authenticated, so each check covers at most 5
+distinctive fragments per file — not exhaustive coverage. Unauthenticated
+access is effectively unusable (60/hour shared across all unauthenticated
+callers from the same IP).
+
 ## Obfuscation resistance: what's actually solved vs. still open
 
 Research on production plagiarism detectors (Moss, JPlag, SIM, Sherlock)
