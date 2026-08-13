@@ -35,9 +35,9 @@ def test_html_report_contains_all_pairs_and_clusters():
     report = generate_html_report(result)
 
     assert "<!DOCTYPE html>" in report
-    assert report.count('class="pair-detail"') == len(result.pairwise)
+    assert report.count("pair-detail") == len(result.pairwise)
     assert "alice" in report and "dave" in report
-    assert "Ring 1" in report  # the one cluster that should form
+    assert "RING 1" in report  # the one cluster that should form
 
 
 def test_html_report_highlights_matched_lines_only_for_matched_pairs():

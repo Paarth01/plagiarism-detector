@@ -1,37 +1,45 @@
 """
-Self-contained HTML report generator — single file, no external assets,
-so it can be opened directly in a browser or emailed to an instructor.
+Self-contained HTML report generator — single file, no external assets
+except Google Fonts (degrades gracefully to system fonts if offline), so
+it can be opened directly in a browser or emailed to an instructor.
+
+Built against Design.md's "Winnow" design system via design_tokens.py —
+shared with api/main.py's upload page so the whole product reads as one
+system, not a landing page bolted onto a different-looking report.
 
 Sections:
-    1. Summary table of every pair, sorted by similarity, color-coded by verdict
-    2. Cluster view — plagiarism rings from Union-Find
+    1. Summary table of every pair, sorted by similarity, verdict badges
+    2. Cluster view — plagiarism rings rendered as an actual connected-node
+       graph (the underlying data structure IS a graph, per Design.md's
+       component spec, so it's drawn as one instead of a bullet list)
     3. Per-pair detail — source code side by side with matched functions
-       highlighted, so a reviewer can see exactly which lines matched
-       instead of trusting a bare percentage (this is the explainability
-       piece real tools like JPlag treat as non-negotiable).
+       highlighted using the match-amber convention, so a reviewer sees
+       exactly which lines matched instead of trusting a bare percentage
 """
 
 from __future__ import annotations
 
 import html
+import math
 import sys
+from itertools import combinations
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
-from batch_analysis import BatchResult, _verdict, _id_from_path  # noqa: E402
+from batch_analysis import BatchResult, _verdict, _id_from_path, REVIEW_THRESHOLD  # noqa: E402
+from design_tokens import page_shell                                                # noqa: E402
 
-VERDICT_COLORS = {
-    "BLATANT": "#dc2626",
-    "NEEDS_REVIEW": "#d97706",
-    "CLEAN": "#16a34a",
-}
+VERDICT_CLASS = {"BLATANT": "blatant", "NEEDS_REVIEW": "review", "CLEAN": "clean"}
+
+
+def _badge(verdict: str) -> str:
+    return f'<span class="verdict-badge {VERDICT_CLASS[verdict]}">{verdict.replace("_", " ")}</span>'
 
 
 def _highlighted_source(path: str, matched_ranges: List[tuple]) -> str:
-    """Render source with matched line ranges wrapped in <mark>."""
     lines = Path(path).read_text().splitlines()
     matched_lines = set()
     for start, end in matched_ranges:
@@ -40,11 +48,59 @@ def _highlighted_source(path: str, matched_ranges: List[tuple]) -> str:
     out = []
     for i, line in enumerate(lines, start=1):
         escaped = html.escape(line) or "&nbsp;"
-        if i in matched_lines:
-            out.append(f'<div class="line matched"><span class="ln">{i}</span>{escaped}</div>')
-        else:
-            out.append(f'<div class="line"><span class="ln">{i}</span>{escaped}</div>')
+        cls = "line matched" if i in matched_lines else "line"
+        out.append(f'<div class="{cls}"><span class="ln">{i}</span>{escaped}</div>')
     return "\n".join(out)
+
+
+def _cluster_graph_svg(members: List[str], similarity_lookup: Dict[frozenset, float]) -> str:
+    """
+    Render a plagiarism ring as an actual connected-node graph, per
+    Design.md: 'nodes are small surface-2 circles with ink initials,
+    edges are 1px lines in match color when the edge crossed the review
+    threshold.' This visualizes the real Union-Find structure rather than
+    a generic bullet list.
+    """
+    members = sorted(members)
+    n = len(members)
+    size = 260
+    cx, cy, r = size / 2, size / 2, 90
+
+    positions = {}
+    for i, member in enumerate(members):
+        angle = (2 * math.pi * i / n) - math.pi / 2
+        x = cx + r * math.cos(angle)
+        y = cy + r * math.sin(angle)
+        positions[member] = (x, y)
+
+    edges_svg = []
+    for a, b in combinations(members, 2):
+        sim = similarity_lookup.get(frozenset((a, b)))
+        if sim is not None and sim >= REVIEW_THRESHOLD:
+            x1, y1 = positions[a]
+            x2, y2 = positions[b]
+            opacity = 0.35 + 0.65 * min(sim, 1.0)
+            edges_svg.append(
+                f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+                f'stroke="var(--match)" stroke-width="1.5" opacity="{opacity:.2f}"/>'
+            )
+
+    nodes_svg = []
+    for member, (x, y) in positions.items():
+        initials = member[:2].upper()
+        nodes_svg.append(f"""
+        <g>
+          <circle cx="{x:.1f}" cy="{y:.1f}" r="22" fill="var(--surface-2)" stroke="var(--hairline-strong)" stroke-width="1"/>
+          <text x="{x:.1f}" y="{y:.1f}" text-anchor="middle" dominant-baseline="central"
+                font-family="JetBrains Mono" font-size="11" fill="var(--ink)">{html.escape(initials)}</text>
+          <text x="{x:.1f}" y="{y + 36:.1f}" text-anchor="middle"
+                font-family="JetBrains Mono" font-size="10" fill="var(--muted)">{html.escape(member)}</text>
+        </g>""")
+
+    return f"""<svg viewBox="0 0 {size} {size + 20}" width="100%" style="max-width:280px; display:block; margin:0 auto;">
+      {"".join(edges_svg)}
+      {"".join(nodes_svg)}
+    </svg>"""
 
 
 def _pair_section(result, id_a: str, id_b: str, index: int) -> str:
@@ -52,142 +108,120 @@ def _pair_section(result, id_a: str, id_b: str, index: int) -> str:
     ranges_b = [m.lines_b for m in result.matches]
 
     match_rows = "\n".join(
-        f'<tr><td>{html.escape(m.func_a)}()</td><td>{html.escape(m.func_b)}()</td>'
-        f'<td>{m.similarity:.0%}</td><td>{m.match_type}</td></tr>'
+        f'<tr><td class="mono">{html.escape(m.func_a)}()</td><td class="mono">{html.escape(m.func_b)}()</td>'
+        f'<td class="mono">{m.similarity:.0%}</td><td class="mono" style="color:var(--muted); font-size:11px;">{m.match_type}</td></tr>'
         for m in result.matches
     )
     if result.unmatched_a:
         match_rows += (
-            f'<tr class="unmatched"><td colspan="4">Unmatched in {html.escape(id_a)}: '
-            f'{html.escape(", ".join(result.unmatched_a))}</td></tr>'
+            f'<tr><td colspan="4" style="color:var(--muted); font-size:12px; font-style:italic;">'
+            f'Unmatched in {html.escape(id_a)}: {html.escape(", ".join(result.unmatched_a))}</td></tr>'
         )
     if result.unmatched_b:
         match_rows += (
-            f'<tr class="unmatched"><td colspan="4">Unmatched in {html.escape(id_b)}: '
-            f'{html.escape(", ".join(result.unmatched_b))}</td></tr>'
+            f'<tr><td colspan="4" style="color:var(--muted); font-size:12px; font-style:italic;">'
+            f'Unmatched in {html.escape(id_b)}: {html.escape(", ".join(result.unmatched_b))}</td></tr>'
         )
 
     verdict = _verdict(result.file_similarity)
-    color = VERDICT_COLORS[verdict]
 
     return f"""
-    <section class="pair-detail" id="pair-{index}">
-      <h3>{html.escape(id_a)} &harr; {html.escape(id_b)}
-        <span class="badge" style="background:{color}">{result.file_similarity:.1%} · {verdict}</span>
-      </h3>
-      <table class="match-table">
+    <section class="pair-detail panel" id="pair-{index}" style="padding:24px; margin-top:16px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:16px;">
+        <h3 style="font-size:16px;">{html.escape(id_a)} &harr; {html.escape(id_b)}</h3>
+        <div style="display:flex; align-items:center; gap:12px;">
+          <span class="score">{result.file_similarity:.1%}</span>
+          {_badge(verdict)}
+        </div>
+      </div>
+      <table style="margin-bottom:20px;">
         <thead><tr><th>{html.escape(id_a)} fn</th><th>{html.escape(id_b)} fn</th><th>Similarity</th><th>Match type</th></tr></thead>
         <tbody>{match_rows}</tbody>
       </table>
-      <div class="source-pair">
-        <div class="source-col">
-          <h4>{html.escape(id_a)}</h4>
-          <div class="source">{_highlighted_source(result.file_a, ranges_a)}</div>
+      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
+        <div>
+          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_a).upper()}</div>
+          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_a, ranges_a)}</div>
         </div>
-        <div class="source-col">
-          <h4>{html.escape(id_b)}</h4>
-          <div class="source">{_highlighted_source(result.file_b, ranges_b)}</div>
+        <div>
+          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_b).upper()}</div>
+          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_b, ranges_b)}</div>
         </div>
       </div>
     </section>
     """
 
 
-def generate_html_report(batch: BatchResult, title: str = "Plagiarism Detection Report") -> str:
+def generate_html_report(batch: BatchResult, title: str = "Winnow Report") -> str:
+    similarity_lookup: Dict[frozenset, float] = {}
+    for r in batch.pairwise:
+        id_a = _id_from_path(r.file_a, batch.paths)
+        id_b = _id_from_path(r.file_b, batch.paths)
+        similarity_lookup[frozenset((id_a, id_b))] = r.file_similarity
+
     summary_rows = []
     for i, r in enumerate(batch.pairwise):
         id_a = _id_from_path(r.file_a, batch.paths)
         id_b = _id_from_path(r.file_b, batch.paths)
         verdict = _verdict(r.file_similarity)
-        color = VERDICT_COLORS[verdict]
         summary_rows.append(
             f'<tr><td><a href="#pair-{i}">{html.escape(id_a)} &harr; {html.escape(id_b)}</a></td>'
-            f'<td>{r.file_similarity:.1%}</td>'
-            f'<td><span class="badge" style="background:{color}">{verdict}</span></td></tr>'
+            f'<td class="score">{r.file_similarity:.1%}</td>'
+            f'<td>{_badge(verdict)}</td></tr>'
         )
 
-    cluster_html = ""
     if batch.clusters:
-        items = "".join(
-            f"<li><strong>Ring {i+1}:</strong> {html.escape(', '.join(sorted(members)))}</li>"
-            for i, members in enumerate(batch.clusters.values())
-        )
-        cluster_html = f'<ul class="clusters">{items}</ul>'
+        cards = []
+        for i, members in enumerate(batch.clusters.values()):
+            cards.append(f"""
+            <div class="panel" style="padding:20px; flex:1 1 280px;">
+              <div class="mono" style="font-size:11px; color:var(--match); letter-spacing:0.05em; margin-bottom:12px;">RING {i+1} &middot; {len(members)} SUBMISSIONS</div>
+              {_cluster_graph_svg(members, similarity_lookup)}
+            </div>""")
+        cluster_html = f'<div style="display:flex; gap:16px; flex-wrap:wrap;">{"".join(cards)}</div>'
     else:
-        cluster_html = "<p>No clusters formed — no pair crossed the review threshold.</p>"
+        cluster_html = '<p style="color:var(--body);">No clusters formed — no pair crossed the review threshold.</p>'
 
     pair_sections = "\n".join(
         _pair_section(r, _id_from_path(r.file_a, batch.paths), _id_from_path(r.file_b, batch.paths), i)
         for i, r in enumerate(batch.pairwise)
     )
 
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<title>{html.escape(title)}</title>
-<style>
-  :root {{
-    --bg: #0f172a; --panel: #1e293b; --text: #e2e8f0; --muted: #94a3b8;
-    --border: #334155; --mark: #f59e0b55;
-  }}
-  * {{ box-sizing: border-box; }}
-  body {{
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    background: var(--bg); color: var(--text); margin: 0; padding: 2rem;
-    line-height: 1.5;
-  }}
-  h1 {{ font-size: 1.5rem; margin-bottom: 0.25rem; }}
-  h2 {{ font-size: 1.1rem; margin-top: 2.5rem; border-bottom: 1px solid var(--border); padding-bottom: 0.5rem; }}
-  h3 {{ font-size: 1rem; display: flex; align-items: center; gap: 0.75rem; }}
-  h4 {{ font-size: 0.85rem; color: var(--muted); margin: 0 0 0.5rem 0; }}
-  .subtitle {{ color: var(--muted); margin-bottom: 2rem; font-size: 0.9rem; }}
-  table {{ width: 100%; border-collapse: collapse; font-size: 0.85rem; }}
-  th, td {{ text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }}
-  th {{ color: var(--muted); font-weight: 500; }}
-  a {{ color: #60a5fa; text-decoration: none; }}
-  a:hover {{ text-decoration: underline; }}
-  .badge {{
-    display: inline-block; padding: 0.15rem 0.6rem; border-radius: 999px;
-    font-size: 0.75rem; font-weight: 600; color: white;
-  }}
-  .clusters {{ font-size: 0.9rem; }}
-  .clusters li {{ margin-bottom: 0.4rem; }}
-  .pair-detail {{
-    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-    padding: 1.25rem; margin-top: 1.25rem;
-  }}
-  .match-table {{ margin: 0.75rem 0 1.25rem 0; }}
-  tr.unmatched td {{ color: var(--muted); font-style: italic; font-size: 0.8rem; }}
-  .source-pair {{ display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }}
-  .source {{
-    background: #0b1220; border: 1px solid var(--border); border-radius: 6px;
-    max-height: 400px; overflow-y: auto; font-family: 'SF Mono', Consolas, monospace;
-    font-size: 0.78rem;
-  }}
-  .line {{ padding: 0.1rem 0.5rem; white-space: pre; }}
-  .line.matched {{ background: var(--mark); }}
-  .ln {{ display: inline-block; width: 2.2rem; color: var(--muted); user-select: none; }}
-  @media (max-width: 800px) {{ .source-pair {{ grid-template-columns: 1fr; }} }}
-</style>
-</head>
-<body>
-  <h1>{html.escape(title)}</h1>
-  <p class="subtitle">{len(batch.submission_ids)} submissions &middot; {len(batch.pairwise)} pairs compared &middot; {len(batch.clusters)} cluster(s) flagged</p>
+    n_clean = sum(1 for r in batch.pairwise if _verdict(r.file_similarity) == "CLEAN")
+    n_flagged = len(batch.pairwise) - n_clean
 
-  <h2>Summary</h2>
-  <table>
-    <thead><tr><th>Pair</th><th>Similarity</th><th>Verdict</th></tr></thead>
-    <tbody>{"".join(summary_rows)}</tbody>
-  </table>
+    body = f"""
+    <nav class="nav">
+      <div class="wordmark"><span class="dot"></span>Winnow</div>
+      <a href="/" class="btn btn-ghost" style="font-size:13px; padding:8px 16px;">New comparison</a>
+    </nav>
 
-  <h2>Clusters (plagiarism rings)</h2>
-  {cluster_html}
+    <main style="max-width:1160px; margin:0 auto; padding:48px 24px 96px;">
+      <h1 style="font-size:28px; margin-bottom:8px;">{html.escape(title)}</h1>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:40px;">
+        <span class="stat-callout"><span class="dot"></span>{len(batch.submission_ids)} submissions</span>
+        <span class="stat-callout"><span class="dot"></span>{len(batch.pairwise)} pairs compared</span>
+        <span class="stat-callout"><span class="dot" style="background:var(--verdict-blatant);"></span>{n_flagged} flagged</span>
+        <span class="stat-callout"><span class="dot"></span>{len(batch.clusters)} cluster(s)</span>
+      </div>
 
-  <h2>Pair Details</h2>
-  {pair_sections}
-</body>
-</html>"""
+      <h2 style="font-size:18px; margin-bottom:16px;">Summary</h2>
+      <div class="panel" style="padding:8px 16px; margin-bottom:40px;">
+        <table>
+          <thead><tr><th>Pair</th><th>Similarity</th><th>Verdict</th></tr></thead>
+          <tbody>{"".join(summary_rows)}</tbody>
+        </table>
+      </div>
+
+      <h2 style="font-size:18px; margin-bottom:16px;">Clusters</h2>
+      <div style="margin-bottom:40px;">{cluster_html}</div>
+
+      <h2 style="font-size:18px; margin-bottom:16px;">Pair details</h2>
+      {pair_sections}
+    </main>
+    """
+
+    return page_shell(title, body)
 
 
 if __name__ == "__main__":
