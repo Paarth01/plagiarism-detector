@@ -11,13 +11,16 @@ Routes:
 
 from __future__ import annotations
 
+import ast
+import logging
+import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
-from fastapi import FastAPI, File, UploadFile, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, File, UploadFile, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "core"))
@@ -30,12 +33,56 @@ from design_tokens import page_shell            # noqa: E402
 from public_source_check import check_public_source  # noqa: E402
 
 app = FastAPI(title="Winnow — Code Similarity Detector", version="2.0.0")
+logger = logging.getLogger("winnow")
+
+# Analysis cost grows with the square of the number of files and of their size, so each request
+# is bounded. The defaults suit a small instance; raise them with these environment variables.
+MAX_FILES = int(os.environ.get("WINNOW_MAX_FILES", 50))
+MAX_SOURCE_BYTES = int(os.environ.get("WINNOW_MAX_SOURCE_KB", 100)) * 1024  # all files in a request
+MAX_BODY_BYTES = MAX_SOURCE_BYTES + 64 * 1024  # room for the multipart headers
+
+
+@app.middleware("http")
+async def limit_body_size(request: Request, call_next):
+    # The multipart body is read in full before a handler runs, so an oversized upload is refused
+    # from its Content-Length (the server stops reading at that length).
+    if request.method == "POST":
+        length = request.headers.get("content-length", "")
+        if not length.isdigit():
+            return JSONResponse({"detail": "Content-Length is required."}, status_code=411)
+        if int(length) > MAX_BODY_BYTES:
+            return JSONResponse({"detail": f"Uploads are limited to {MAX_SOURCE_BYTES // 1024} KB."},
+                                status_code=413)
+    return await call_next(request)
+
+
+def _read_sources(files: List[UploadFile]) -> List[Tuple[str, str]]:
+    """(filename, source) for each upload, or a 4xx naming the file that can't be analysed."""
+    if len(files) > MAX_FILES:
+        raise HTTPException(status_code=413, detail=f"Upload at most {MAX_FILES} files.")
+    sources, total = [], 0
+    for f in files:
+        data = f.file.read(MAX_SOURCE_BYTES + 1 - total)
+        total += len(data)
+        if total > MAX_SOURCE_BYTES:
+            raise HTTPException(status_code=413, detail=f"Uploads are limited to {MAX_SOURCE_BYTES // 1024} KB.")
+        try:
+            source = data.decode("utf-8-sig")  # tolerate a BOM (Notepad's "UTF-8 with BOM")
+            ast.parse(source)
+        except UnicodeDecodeError:
+            raise HTTPException(status_code=400, detail=f"{f.filename} is not UTF-8 text.")
+        except SyntaxError as e:
+            raise HTTPException(status_code=400, detail=f"{f.filename} can't be parsed (line {e.lineno}: {e.msg}).")
+        except (ValueError, RecursionError, MemoryError):
+            raise HTTPException(status_code=400, detail=f"{f.filename} can't be parsed.")
+        sources.append((f.filename, source))
+    return sources
 
 UPLOAD_BODY = """
 <nav class="nav">
   <div class="wordmark"><span class="dot"></span>Winnow</div>
   <div style="display:flex; gap:12px;">
-    <a href="https://github.com" class="btn btn-ghost" style="font-size:13px; padding:8px 16px;">GitHub</a>
+    <a href="https://github.com/Paarth01/plagiarism-detector" class="btn btn-ghost" style="font-size:13px; padding:8px 16px;">GitHub</a>
   </div>
 </nav>
 
@@ -271,8 +318,11 @@ async def health():
     return {"status": "ok"}
 
 
+# The handlers are plain `def`, so FastAPI runs them in a worker thread: an analysis, or the
+# public check's pauses between GitHub requests, no longer stalls every other request.
+
 @app.post("/analyze", response_class=HTMLResponse)
-async def analyze(files: List[UploadFile] = File(...)):
+def analyze(files: List[UploadFile] = File(...)):
     if len(files) < 2:
         raise HTTPException(status_code=400, detail="Upload at least 2 files to compare.")
 
@@ -280,12 +330,13 @@ async def analyze(files: List[UploadFile] = File(...)):
     if non_py:
         raise HTTPException(status_code=400, detail=f"Only .py files are supported: {non_py}")
 
+    sources = _read_sources(files)
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         paths = {}
         seen_ids = set()
-        for f in files:
-            stem = Path(f.filename).stem
+        for i, (filename, source) in enumerate(sources):
+            stem = Path(filename).stem
             # de-duplicate identical stems (e.g. two uploads both named "solution.py")
             sid = stem
             counter = 1
@@ -294,37 +345,39 @@ async def analyze(files: List[UploadFile] = File(...)):
                 counter += 1
             seen_ids.add(sid)
 
-            dest = tmp / f"{sid}.py"
-            content = await f.read()
-            dest.write_bytes(content)
+            dest = tmp / f"{i}.py"  # the id is for display; the file name on disk is ours
+            dest.write_text(source, encoding="utf-8")
             paths[sid] = str(dest)
 
         try:
             batch = run_batch_analysis(paths)
-        except Exception as e:
-            raise HTTPException(status_code=422, detail=f"Analysis failed: {e}")
-
-        html = generate_html_report(batch, title="Code Similarity Report")
+            html = generate_html_report(batch, title="Code Similarity Report")
+        except RecursionError:
+            raise HTTPException(status_code=400, detail="A file is too deeply nested to analyse.")
+        except Exception:
+            logger.exception("Analysis failed")
+            raise HTTPException(status_code=500, detail="Analysis failed. The server log has the details.")
         return HTMLResponse(content=html)
 
 
 @app.post("/check-public-source", response_class=HTMLResponse)
-async def check_public_source_endpoint(file: UploadFile = File(...)):
+def check_public_source_endpoint(file: UploadFile = File(...)):
     if not file.filename.endswith(".py"):
         raise HTTPException(status_code=400, detail="Only .py files are supported.")
 
+    ((filename, source),) = _read_sources([file])
     with tempfile.TemporaryDirectory() as tmpdir:
-        dest = Path(tmpdir) / file.filename
-        content = await file.read()
-        dest.write_bytes(content)
+        # never the client's filename: it can hold ../ or an absolute path
+        dest = Path(tmpdir) / "upload.py"
+        dest.write_text(source, encoding="utf-8")
 
         try:
             result = check_public_source(str(dest))
-        except Exception as e:
-            raise HTTPException(status_code=422, detail=f"Check failed: {e}")
+        except Exception:
+            logger.exception("Public source check failed")
+            raise HTTPException(status_code=500, detail="The check failed. The server log has the details.")
 
-        html = render_public_source_report(result, file.filename)
-        return HTMLResponse(content=html)
+    return HTMLResponse(content=render_public_source_report(result, filename))
 
 
 def render_public_source_report(result, filename: str) -> str:

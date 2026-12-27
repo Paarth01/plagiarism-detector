@@ -40,7 +40,7 @@ def _badge(verdict: str) -> str:
 
 
 def _highlighted_source(path: str, matched_ranges: List[tuple]) -> str:
-    lines = Path(path).read_text().splitlines()
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
     matched_lines = set()
     for start, end in matched_ranges:
         matched_lines.update(range(start, end + 1))

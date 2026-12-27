@@ -13,9 +13,12 @@ Algorithm sketch:
        — this is effectively a Dice coefficient over matched regions,
        matching what JPlag reports.
 
-This is O(n^2) per pair in the naive form below, which is fine once
-Winnowing (fingerprint.py) has already filtered your pair list down to
-plausible candidates — exactly how a real pipeline should chain these.
+Finding each tile is a longest-common-substring search: a binary search on
+the length, each probe hashing the substrings of that length (see
+_longest_match). The first version scanned every (i, j) start and extended
+each run, O(n*m*L) per tile, which took minutes on a few hundred lines; the
+tiles are the same. Pre-filtering pairs with Winnowing (fingerprint.py)
+still pays off, since the work per pair grows with the square of its size.
 """
 
 from __future__ import annotations
@@ -32,31 +35,47 @@ class Tile:
 
 
 def _longest_match(a: str, b: str, covered_a: List[bool], covered_b: List[bool],
-                    min_length: int) -> Tile | None:
-    """Find the longest substring common to a and b, ignoring already-covered
-    positions. Naive O(n*m) scan — fine for the candidate-pair scale this
-    runs at after fingerprint pre-filtering."""
-    best = Tile(0, 0, 0)
+                    min_length: int, max_length: int | None = None) -> Tile | None:
+    """Find the longest run common to a and b that touches no covered position.
+    Ties go to the smallest i, then the smallest j: the order of the plain
+    O(n*m*L) scan this replaces, so the tiles are the same.
 
-    for i in range(len(a)):
-        if covered_a[i]:
-            continue
-        for j in range(len(b)):
-            if covered_b[j]:
-                continue
-            length = 0
-            while (
-                i + length < len(a)
-                and j + length < len(b)
-                and not covered_a[i + length]
-                and not covered_b[j + length]
-                and a[i + length] == b[j + length]
-            ):
-                length += 1
-            if length > best.length:
-                best = Tile(i, j, length)
+    Covered positions are masked with characters that match nothing, which
+    makes this a longest-common-substring search: a binary search on the
+    length, each probe a dict of b's substrings of that length (O(n+m) slices
+    per probe, done in C). max_length caps the search when the caller knows
+    no longer run can exist."""
+    used = set(a) | set(b)
+    unused = (chr(c) for c in range(0x10FFFF, -1, -1) if chr(c) not in used)
+    gap_a, gap_b = next(unused), next(unused)
+    masked_a = "".join(gap_a if c else ch for ch, c in zip(a, covered_a))
+    masked_b = "".join(gap_b if c else ch for ch, c in zip(b, covered_b))
 
-    return best if best.length >= min_length else None
+    def first_match(length: int) -> Tuple[int, int] | None:
+        starts = {}
+        for j in range(len(masked_b) - length + 1):
+            starts.setdefault(masked_b[j:j + length], j)
+        for i in range(len(masked_a) - length + 1):
+            j = starts.get(masked_a[i:i + length])
+            if j is not None:
+                return i, j
+        return None
+
+    lo = 0
+    hi = min(len(a), len(b)) if max_length is None else max_length
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if first_match(mid):
+            lo = mid
+        else:
+            hi = mid - 1
+
+    if lo < min_length:
+        return None
+    if lo == 0:
+        return Tile(0, 0, 0)
+    i, j = first_match(lo)
+    return Tile(i, j, lo)
 
 
 def greedy_string_tiling(a: str, b: str, min_match_length: int = 3) -> Tuple[List[Tile], float]:
@@ -70,15 +89,18 @@ def greedy_string_tiling(a: str, b: str, min_match_length: int = 3) -> Tuple[Lis
     covered_a = [False] * len(a)
     covered_b = [False] * len(b)
     tiles: List[Tile] = []
+    longest = min(len(a), len(b))
 
     while True:
-        tile = _longest_match(a, b, covered_a, covered_b, min_match_length)
+        # covering positions never lengthens a run, so each tile is at most as long as the last
+        tile = _longest_match(a, b, covered_a, covered_b, min_match_length, longest)
         if tile is None:
             break
         for k in range(tile.length):
             covered_a[tile.start_a + k] = True
             covered_b[tile.start_b + k] = True
         tiles.append(tile)
+        longest = tile.length
 
     matched_tokens = sum(t.length for t in tiles)
     dice = (2 * matched_tokens) / (len(a) + len(b)) if (len(a) + len(b)) else 0.0

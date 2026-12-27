@@ -49,7 +49,7 @@ class ASTComparisonResult:
 
 
 def compare_asts(path_a: str, path_b: str, gst_min_match: int = 5) -> ASTComparisonResult:
-    src_a, src_b = Path(path_a).read_text(), Path(path_b).read_text()
+    src_a, src_b = Path(path_a).read_text(encoding="utf-8"), Path(path_b).read_text(encoding="utf-8")
     funcs_a = extract_functions(src_a)
     funcs_b = extract_functions(src_b)
 

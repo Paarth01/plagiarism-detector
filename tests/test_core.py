@@ -1,4 +1,6 @@
+import random
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
@@ -56,6 +58,46 @@ def test_gst_detects_reordered_substrings():
     # Both 3-char blocks should be found even though their order differs —
     # this is exactly what fingerprinting alone can under-detect.
     assert score > 0.9
+
+
+def _naive_gst(a, b, min_length):
+    """The original O(n*m*L)-per-tile scan, kept as the reference for the faster search."""
+    ca, cb, tiles = [False] * len(a), [False] * len(b), []
+    while a and b:
+        best = (0, 0, 0)
+        for i in range(len(a)):
+            for j in range(len(b)):
+                n = 0
+                while i + n < len(a) and j + n < len(b) and not ca[i + n] and not cb[j + n] and a[i + n] == b[j + n]:
+                    n += 1
+                if n > best[2]:
+                    best = (i, j, n)
+        if best[2] < min_length:
+            break
+        for k in range(best[2]):
+            ca[best[0] + k] = cb[best[1] + k] = True
+        tiles.append(best)
+    return tiles
+
+
+def test_gst_tiles_match_the_original_scan():
+    rng = random.Random(7)
+    for trial in range(1500):
+        alphabet = ["ab", "abcd", "\x00\x01\U0010ffffx"][trial % 3]  # incl. the masking characters
+        a = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 30)))
+        b = a[rng.randint(0, len(a)):] + "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 20)))
+        m = rng.randint(1, 5)
+        tiles, _ = greedy_string_tiling(a, b, min_match_length=m)
+        assert [(t.start_a, t.start_b, t.length) for t in tiles] == _naive_gst(a, b, m), (a, b, m)
+
+
+def test_gst_is_fast_on_long_inputs():
+    rng = random.Random(1)
+    a = "".join(rng.choice("abcdefgh") for _ in range(5000))
+    b = "".join(rng.choice("abcdefgh") for _ in range(5000))
+    start = time.monotonic()
+    greedy_string_tiling(a, b, min_match_length=5)
+    assert time.monotonic() - start < 30  # the O(n*m*L) scan took minutes on inputs this size
 
 
 def test_union_find_clusters_transitively():
