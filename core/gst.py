@@ -17,8 +17,9 @@ Finding each tile is a longest-common-substring search: a binary search on
 the length, each probe hashing the substrings of that length (see
 _longest_match). The first version scanned every (i, j) start and extended
 each run, O(n*m*L) per tile, which took minutes on a few hundred lines; the
-tiles are the same. Pre-filtering pairs with Winnowing (fingerprint.py)
-still pays off, since the work per pair grows with the square of its size.
+tiles are the same. Where pairs are pre-filtered with Winnowing
+(scoring/similarity_score.py), that still pays off, since the work per pair
+grows with the square of its size.
 """
 
 from __future__ import annotations

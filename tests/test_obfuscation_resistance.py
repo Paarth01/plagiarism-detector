@@ -27,15 +27,18 @@ def test_statement_split_now_caught_at_high_confidence():
 
 
 def test_dead_code_injection_now_caught_at_high_confidence():
-    # Before normalization: 0% (flat GST completely missed it)
+    # Before normalization: 0% from the token pipeline (no shared fingerprints,
+    #   so the pre-filter skipped GST; GST alone gives 72.0%)
     # After normalization:  100% -- dead code elimination strips injected no-ops
     result = compare_asts(ORIGINAL, str(FIXTURES / "attack_dead_code.py"))
     assert result.file_similarity >= 0.95
 
 
 def test_independent_reorder_now_caught_at_high_confidence():
-    # Before normalization: 0% (flat GST completely missed it)
-    # After normalization:  91.8% -- dependency-aware canonical reordering
+    # Before normalization: 0% from the token pipeline (no shared fingerprints,
+    #   so the pre-filter skipped GST; GST alone gives 60.3%)
+    # After normalization:  91.8% -- copy propagation (despite its name, the
+    #   fixture reorders no statements; it adds an alias and splits n * n)
     result = compare_asts(ORIGINAL, str(FIXTURES / "attack_reorder.py"))
     assert result.file_similarity >= 0.80
 

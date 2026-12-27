@@ -4,23 +4,24 @@ Style-based "AI-typical code" heuristic scorer.
 ============================= HONEST SCOPE NOTE =============================
 This module is DELIBERATELY NOT a validated classifier. Building one
 properly requires a labeled paired dataset (real human code + real
-LLM-paraphrased versions of the same code, at meaningful scale) -- see
-the 2025 research cited in README.md that builds exactly such a dataset
-at ~100k-snippet scale. This project has no such dataset.
+LLM-paraphrased versions of the same code, at meaningful scale) -- e.g.
+LPcode (Park et al., 2025; see README.md's References), 4,271 human-written
+snippets each paired with paraphrases from four LLMs. This project has no
+such dataset.
 
-What IS real and tested here: the feature extraction in
-core/style_features.py (deterministic, unit-tested, no claims beyond
-"this number is computed correctly from this input").
+What IS tested: the feature extraction in core/style_features.py.
+Cyclomatic complexity, docstring ratio and snake_case ratio are checked
+against known inputs; the other features only for running without error.
 
-What is ILLUSTRATIVE ONLY, not validated: the weights and threshold in
-`ai_likelihood_score()` below. They were picked by hand to separate 4
+What is ILLUSTRATIVE ONLY, not validated: the weights (_WEIGHTS) that
+score_file() uses for the ai_likelihood_score field. They were picked by hand to separate 4
 samples this project's own author wrote deliberately differently (see
 data/style_samples/ -- 2 "human-style" terse samples, 2 "LLM-style"
 verbose-docstring samples, written by the same person to illustrate the
 DIRECTION of the signal). This proves the pipeline mechanics work
 end-to-end. It does NOT prove the weights generalize to real, adversarial,
-or borderline cases. Do not present `ai_likelihood_score()`'s output as a
-calibrated probability in any report or interview claim -- it isn't one.
+or borderline cases. Do not present ai_likelihood_score as a calibrated
+probability -- it isn't one.
 ===============================================================================
 """
 
