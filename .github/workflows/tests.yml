@@ -25,3 +25,13 @@ jobs:
 
       - name: Verify Docker build (catches Dockerfile drift)
         run: docker build -t plagiarism-detector-ci .
+
+      - name: Start the container and run an analysis in it
+        run: |
+          docker run -d --name winnow -p 8000:8000 plagiarism-detector-ci
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          printf 'def add(a, b):\n    total = a + b\n    return total\n' > a.py
+          printf 'def plus(x, y):\n    s = x + y\n    return s\n' > b.py
+          curl -sf -o report.html -F files=@a.py -F files=@b.py localhost:8000/analyze \
+            && grep -q BLATANT report.html || { docker logs winnow; exit 1; }
+          docker rm -f winnow
