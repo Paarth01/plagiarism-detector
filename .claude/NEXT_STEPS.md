@@ -1,7 +1,7 @@
 # NEXT_STEPS.md
 
 Actionable checklist, in order. Check items off as you go. This is a
-todo list, not documentation — see README.md and CLAUDE.md for the "why."
+todo list, not documentation — see the repo's README.md and .claude/CLAUDE.md for the "why."
 
 ## 1. Ship what's already built
 

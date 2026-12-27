@@ -446,6 +446,8 @@ scoring/
 reports/
   html_report.py    # Phase 3: single-file HTML report, paired functions side by side
   design_tokens.py  # shared page styles for the report and the web UI
+docs/
+  DESIGN.md         # the design system design_tokens.py implements
 api/
   main.py            # Phase 4: FastAPI service: upload UI, /analyze, /check-public-source, /health
   isolated.py        # runs an analysis in a child process with a time limit

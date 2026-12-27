@@ -1,10 +1,10 @@
 """
-Shared CSS implementing Design.md's "Winnow" design system.
+Shared CSS implementing docs/DESIGN.md's "Winnow" design system.
 
 Single source of truth so api/main.py's upload page and
 reports/html_report.py's report page never drift from each other or from
 the spec. Every color/type/spacing value here should trace back to
-Design.md's frontmatter — if you're tempted to add a one-off hex value
+docs/DESIGN.md's frontmatter — if you're tempted to add a one-off hex value
 in a page template, it belongs here instead, named and justified.
 """
 
