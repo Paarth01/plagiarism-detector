@@ -6,10 +6,10 @@ searching against GitHub's public code index -- distinctive enough that
 an exact match is actually meaningful, not so generic that every Python
 file on Earth would match.
 
-Why this matters: GitHub's code search rate limit is 10 requests/minute
-even with authentication (confirmed empirically -- see
-core/github_search.py's module docstring). We get maybe 3-5 real queries
-per file check. Every fragment has to earn its query.
+Why this matters: GitHub's code search endpoint requires authentication
+and allows 10 requests/minute (GitHub's REST API docs; see
+core/github_search.py's module docstring). A check runs at most 5 queries
+per file. Every fragment has to earn its query.
 """
 
 from __future__ import annotations
