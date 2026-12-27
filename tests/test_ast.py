@@ -75,6 +75,31 @@ def test_a_bom_does_not_make_a_file_unparseable(tmp_path):
     assert compare_asts(str(tmp_path / "a.py"), str(tmp_path / "b.py")).file_similarity == 1.0  # was 0.0
 
 
+SAMPLE = "def add(a, b):\n    total = a + b  # caf\u00e9\n    return total\n"
+ENCODED = {  # the same file, saved four ways; coding lines of equal length keep style features equal
+    "plain.py": ("# -*- coding: utf-8 -*-\n" + SAMPLE).encode("utf-8"),
+    "bom.py": b"\xef\xbb\xbf" + ("# -*- coding: utf-8 -*-\n" + SAMPLE).encode("utf-8"),
+    "cookie.py": ("# -*- coding: cp437 -*-\n" + SAMPLE).encode("cp437"),
+    "crlf.py": ("# -*- coding: utf-8 -*-\n" + SAMPLE).replace("\n", "\r\n").encode("utf-8"),
+}
+
+
+def test_every_reader_decodes_files_as_python_does(tmp_path):
+    from pdg_score import compare_pdgs
+    from similarity_score import compare_files
+    from style_score import score_file
+    for name, data in ENCODED.items():
+        (tmp_path / name).write_bytes(data)
+    plain = str(tmp_path / "plain.py")
+    for name in ENCODED:
+        other = str(tmp_path / name)
+        # utf-8-sig refused the cp437 file's 0x82, and a locale default misread the BOM
+        assert compare_asts(plain, other).file_similarity == 1.0, name
+        assert compare_pdgs(plain, other).file_similarity == 1.0, name
+        assert compare_files(plain, other).gst_similarity == 1.0, name
+        assert score_file(other).features == score_file(plain).features, name
+
+
 def test_unmatched_functions_reduce_file_score():
     src_a = "def a():\n    return 1\n"
     src_b = "def a():\n    return 1\n\ndef unrelated():\n    x = compute_something_long_and_different()\n    return x\n"

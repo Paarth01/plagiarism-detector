@@ -100,8 +100,11 @@ def search_fragment(fragment_text: str, language: str = "python", max_results: i
         if e.code == 401:
             return FragmentSearchResult(fragment_text, [], error="GitHub rejected the server's token")
         return FragmentSearchResult(fragment_text, [], error=f"GitHub returned an error (HTTP {e.code})")
-    except Exception:
-        logger.exception("GitHub code search failed")
+    except Exception as exc:
+        # Not the exception's text or traceback: a token with a newline in it makes urllib raise
+        # ValueError("Invalid header value b'Bearer <token>...'"), which would put it in the log.
+        reason = f": {exc.reason}" if isinstance(exc, urllib.error.URLError) else ""
+        logger.error("GitHub code search failed (%s%s)", type(exc).__name__, reason)
         return FragmentSearchResult(fragment_text, [], error="Couldn't reach GitHub")
 
     matches = [

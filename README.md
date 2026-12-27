@@ -36,7 +36,7 @@ builds toward the layers that catch what the baseline misses.
       dependence edges, Weisfeiler-Lehman graph hashing for
       renaming/reordering-resistant structural fingerprinting
       (`core/pdg.py`, `scoring/pdg_score.py`) — see results below
-- [x] Unit tests — 90 passing (`tests/`), run in CI
+- [x] Unit tests — 94 passing (`tests/`), run in CI
 - [x] Benchmarked against real JPlag v5.1.0 (`benchmarks/run_jplag_benchmark.py`)
 - [ ] CodeBERT semantic embeddings — **blocked in this environment**
       (needs Hugging Face model weights, unreachable from this sandbox's

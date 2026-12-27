@@ -27,12 +27,20 @@ from __future__ import annotations
 import ast
 import hashlib
 import sys
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 from normalize import normalize  # noqa: E402
+
+
+def read_source(path) -> str:
+    """A Python file's text, decoded as Python decodes it (a PEP 263 coding
+    line or a BOM, else UTF-8), with \\r\\n and \\r read as \\n."""
+    with tokenize.open(path) as f:
+        return f.read()
 
 
 @dataclass

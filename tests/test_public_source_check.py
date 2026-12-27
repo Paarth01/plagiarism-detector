@@ -25,6 +25,36 @@ from public_source_check import check_public_source
 FIXTURES = Path(__file__).parent.parent / "data" / "obfuscation_tests"
 
 
+def test_fragment_extraction_reads_bare_cr_line_breaks():
+    src = "# comment\rdef calculate_shipping_cost(x):\r    return x\r"  # Python accepts \r alone
+    texts = [f.text for f in extract_search_fragments(src)]  # was an IndexError
+    assert "def calculate_shipping_cost(x):" in texts
+
+
+def test_the_configured_check_reads_a_bom_file(tmp_path, monkeypatch):
+    import public_source_check
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token-for-testing")
+    monkeypatch.setattr(public_source_check, "search_fragments", lambda texts: [])  # no network
+    src = "def calculate_shipping_cost(weight, distance):\n    return weight * distance\n"
+    (tmp_path / "bom.py").write_bytes(b"\xef\xbb\xbf" + src.encode())
+    (tmp_path / "plain.py").write_bytes(src.encode())
+    checked = [check_public_source(str(tmp_path / n)).fragments_checked for n in ("bom.py", "plain.py")]
+    assert checked[0] == checked[1] and checked[0]
+
+
+def test_a_token_never_reaches_the_log(monkeypatch, caplog):
+    import urllib.request
+
+    def bad_header(*args, **kwargs):  # what urllib raises for a token with a newline in it
+        raise ValueError("Invalid header value b'Bearer ghp_secretvalue\\n'")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_secretvalue\n")
+    monkeypatch.setattr(urllib.request, "urlopen", bad_header)
+    with caplog.at_level("DEBUG"):
+        assert search_fragment("some fragment text").error == "Couldn't reach GitHub"
+    assert "ghp_secretvalue" not in caplog.text  # logger.exception wrote the message and traceback
+    assert "ValueError" in caplog.text
+
+
 def test_fragment_extraction_skips_boilerplate():
     src = "import os\nfrom pathlib import Path\n\ndef f(): pass\n"
     fragments = extract_search_fragments(src)

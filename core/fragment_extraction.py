@@ -52,7 +52,9 @@ def extract_search_fragments(source: str, max_fragments: int = 5) -> List[Fragme
     line might get skipped if it's short. It optimizes for "worth one of
     our 3-5 precious queries," not perfect fragment selection.
     """
-    lines = source.split("\n")  # where Python splits lines, so lines[lineno - 1] is that line
+    # split only where Python does, so lines[lineno - 1] is that line (splitlines() also splits on
+    # \f, \x85, U+2028...); \r\n and a bare \r are line breaks too, for callers passing raw text
+    lines = source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     tree = ast.parse(source)
 
     candidates: List[Fragment] = []
@@ -90,7 +92,8 @@ def extract_search_fragments(source: str, max_fragments: int = 5) -> List[Fragme
 
 if __name__ == "__main__":
     import sys
-    src = open(sys.argv[1], encoding="utf-8-sig").read() if len(sys.argv) > 1 else '''
+    import tokenize
+    src = tokenize.open(sys.argv[1]).read() if len(sys.argv) > 1 else '''
 def calculate_shipping_cost(weight, distance):
     if weight > 50:
         raise ValueError("Package exceeds maximum weight limit of 50kg")

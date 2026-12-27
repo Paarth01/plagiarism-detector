@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "reports"))
 
 from batch_analysis import run_batch_analysis
-from html_report import generate_html_report, report_for_files, shorten, _highlighted_source
+from html_report import generate_html_report, report_for_files, shorten, _highlighted_source, _rendered_sources
 
 FIXTURES = Path(__file__).parent.parent / "data" / "class_submissions"
 
@@ -46,11 +46,15 @@ def test_html_report_source_budget_keeps_the_most_similar_pairs():
     paths = {p.stem: str(p) for p in FIXTURES.glob("*.py")}
     result = run_batch_analysis(paths)
     top = result.pairwise[0]
-    budget = len(_highlighted_source(top.file_a, [])) + len(_highlighted_source(top.file_b, []))
+    budget = sum(len(s.encode("utf-8")) for s in _rendered_sources(top))
     report = generate_html_report(result, max_source_bytes=budget)
     assert report.count('class="code-panel"') == 2  # every pair embedded both full sources
     assert report.count("Source omitted") == len(result.pairwise) - 1
     assert report.count("pair-detail") == len(result.pairwise)
+    # the budget is what is sent, highlighting included: measuring plain source let it overshoot
+    plain = len(_highlighted_source(top.file_a, []).encode()) + len(_highlighted_source(top.file_b, []).encode())
+    assert plain < budget
+    assert generate_html_report(result, max_source_bytes=plain).count('class="code-panel"') == 0
 
 
 def test_html_report_source_budget_is_in_bytes_and_in_similarity_order(tmp_path):

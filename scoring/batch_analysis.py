@@ -22,6 +22,7 @@ from typing import Dict, List, Tuple
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
 from union_find import UnionFind          # noqa: E402
+from ast_utils import read_source        # noqa: E402
 from ast_score import compare_asts, file_functions, ASTComparisonResult  # noqa: E402
 
 REVIEW_THRESHOLD = 0.40
@@ -82,8 +83,8 @@ def exit_if_unparseable(paths) -> None:
     API does with a 400."""
     for path in paths:
         try:
-            ast.parse(Path(path).read_text(encoding="utf-8-sig"))
-        except (SyntaxError, UnicodeDecodeError, ValueError) as e:
+            ast.parse(read_source(path))
+        except (SyntaxError, UnicodeDecodeError, LookupError, ValueError) as e:
             sys.exit(f"{path} can't be parsed: {e}")
 
 

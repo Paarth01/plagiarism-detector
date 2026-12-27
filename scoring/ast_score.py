@@ -24,7 +24,7 @@ from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
-from ast_utils import extract_functions, FunctionUnit  # noqa: E402
+from ast_utils import extract_functions, read_source, FunctionUnit  # noqa: E402
 from gst import greedy_string_tiling                     # noqa: E402
 
 
@@ -49,7 +49,7 @@ class ASTComparisonResult:
 
 
 def file_functions(path: str) -> List[FunctionUnit]:
-    return extract_functions(Path(path).read_text(encoding="utf-8-sig"))
+    return extract_functions(read_source(path))
 
 
 def compare_asts(path_a: str, path_b: str, gst_min_match: int = 5,

@@ -126,7 +126,8 @@ def _cyclomatic_complexity(func_node: ast.AST) -> int:
 
 if __name__ == "__main__":
     import sys
-    src = open(sys.argv[1], encoding="utf-8-sig").read() if len(sys.argv) > 1 else '''
+    import tokenize
+    src = tokenize.open(sys.argv[1]).read() if len(sys.argv) > 1 else '''
 def add(a, b):
     """Add two numbers."""
     return a + b

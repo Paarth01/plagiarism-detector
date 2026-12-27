@@ -92,9 +92,11 @@ async def limit_body_size(request: Request, call_next):
     return await call_next(request)
 
 
-def _read_sources(files: List[UploadFile], count_nodes: bool = True) -> List[Tuple[str, str]]:
-    """(filename, source) for each upload, or a 4xx naming what can't be analysed. count_nodes
-    applies the AST-node limits, which only the pairwise analysis needs."""
+def _read_sources(files: List[UploadFile], count_nodes: bool = True) -> List[Tuple[str, bytes]]:
+    """(filename, bytes) for each upload that decodes and parses, or a 4xx naming what can't be
+    analysed. The bytes are kept as uploaded and decoded again the same way (ast_utils.read_source),
+    so a coding line still matches its file. count_nodes applies the AST-node limits, which only
+    the pairwise analysis needs."""
     if len(files) > MAX_FILES:
         raise HTTPException(status_code=413, detail=f"Upload at most {MAX_FILES} files.")
     sources, total_bytes, total_nodes = [], 0, 0
@@ -127,7 +129,7 @@ def _read_sources(files: List[UploadFile], count_nodes: bool = True) -> List[Tup
             raise HTTPException(status_code=413, detail=(
                 f"Too much code to analyse at once (over {MAX_TOTAL_NODES} AST nodes in functions). "
                 "Upload fewer or smaller files."))
-        sources.append((f.filename, source))
+        sources.append((f.filename, data))
     return sources
 
 UPLOAD_BODY = """
@@ -393,7 +395,7 @@ def analyze(files: List[UploadFile] = File(...)):
         tmp = Path(tmpdir)
         paths = {}
         seen_ids = set()
-        for i, (filename, source) in enumerate(sources):
+        for i, (filename, data) in enumerate(sources):
             stem = shorten(Path(filename).stem)  # shown several times per pair in the report
             # de-duplicate identical stems (e.g. two uploads both named "solution.py")
             sid = stem
@@ -404,7 +406,7 @@ def analyze(files: List[UploadFile] = File(...)):
             seen_ids.add(sid)
 
             dest = tmp / f"{i}.py"  # the id is for display; the file name on disk is ours
-            dest.write_text(source, encoding="utf-8")
+            dest.write_bytes(data)
             paths[sid] = str(dest)
 
         try:
@@ -428,10 +430,10 @@ def check_public_source_endpoint(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Only .py files are supported.")
 
     with _one_at_a_time(_public_check_slot, "public source check"), tempfile.TemporaryDirectory() as tmpdir:
-        ((filename, source),) = _read_sources([file], count_nodes=False)  # this check is linear
+        ((filename, data),) = _read_sources([file], count_nodes=False)  # this check is linear
         # never the client's filename: it can hold ../ or an absolute path
         dest = Path(tmpdir) / "upload.py"
-        dest.write_text(source, encoding="utf-8")
+        dest.write_bytes(data)
 
         try:
             result = check_public_source(str(dest))

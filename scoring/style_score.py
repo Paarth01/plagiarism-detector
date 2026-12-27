@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 from style_features import extract_style_features, StyleFeatures  # noqa: E402
+from ast_utils import read_source  # noqa: E402
 
 
 # Hand-picked, NOT empirically calibrated -- see module docstring.
@@ -54,7 +55,7 @@ class StyleReport:
 
 
 def score_file(path: str) -> StyleReport:
-    source = Path(path).read_text(encoding="utf-8-sig")
+    source = read_source(path)
     features = extract_style_features(source)
 
     signals = {}

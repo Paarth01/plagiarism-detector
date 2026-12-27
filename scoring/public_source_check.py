@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
 from fragment_extraction import extract_search_fragments, Fragment  # noqa: E402
 from github_search import search_fragments, FragmentSearchResult, is_configured  # noqa: E402
+from ast_utils import read_source  # noqa: E402
 
 
 @dataclass
@@ -33,7 +34,7 @@ class PublicSourceCheckResult:
 
 
 def check_public_source(file_path: str, max_fragments: int = 5) -> PublicSourceCheckResult:
-    source = Path(file_path).read_text(encoding="utf-8-sig")
+    source = read_source(file_path)
 
     if not is_configured():
         return PublicSourceCheckResult(configured=False, fragments_checked=[], search_results=[], total_matches=0)

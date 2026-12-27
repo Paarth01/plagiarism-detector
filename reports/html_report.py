@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 from batch_analysis import (BatchResult, _verdict, _id_from_path, REVIEW_THRESHOLD,  # noqa: E402
                             exit_if_unparseable, run_batch_analysis)
 from design_tokens import page_shell                                                # noqa: E402
+from ast_utils import read_source                                                  # noqa: E402
 
 VERDICT_CLASS = {"BLATANT": "blatant", "NEEDS_REVIEW": "review", "CLEAN": "clean"}
 
@@ -54,7 +55,7 @@ def _badge(verdict: str) -> str:
 def _source_lines(path: str) -> List[str]:
     # Split only where Python's tokenizer does (read_text has already turned \r\n and \r into
     # \n), so row numbers match the AST's: str.splitlines() also splits on \f, \x85, U+2028...
-    text = Path(path).read_text(encoding="utf-8-sig")
+    text = read_source(path)
     return text.removesuffix("\n").split("\n") if text else []
 
 
@@ -122,10 +123,14 @@ def _cluster_graph_svg(members: List[str], similarity_lookup: Dict[frozenset, fl
     </svg>"""
 
 
-def _pair_section(result, id_a: str, id_b: str, index: int, with_source: bool = True) -> str:
-    ranges_a = [m.lines_a for m in result.matches]
-    ranges_b = [m.lines_b for m in result.matches]
+def _rendered_sources(result) -> Tuple[str, str]:
+    """Both files of a pair as highlighted code rows."""
+    return (_highlighted_source(result.file_a, [m.lines_a for m in result.matches]),
+            _highlighted_source(result.file_b, [m.lines_b for m in result.matches]))
 
+
+def _pair_section(result, id_a: str, id_b: str, index: int, rendered: Tuple[str, str] | None) -> str:
+    """rendered: _rendered_sources(result), or None to leave the source out."""
     match_rows = "\n".join(
         f'<tr><td class="mono">{html.escape(shorten(m.func_a))}()</td><td class="mono">{html.escape(shorten(m.func_b))}()</td>'
         f'<td class="mono">{m.similarity:.0%}</td><td class="mono" style="color:var(--muted); font-size:11px;">{m.match_type}</td></tr>'
@@ -144,15 +149,15 @@ def _pair_section(result, id_a: str, id_b: str, index: int, with_source: bool = 
 
     verdict = _verdict(result.file_similarity)
 
-    if with_source:
+    if rendered is not None:
         sources = f"""<div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
         <div>
           <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_a).upper()}</div>
-          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_a, ranges_a)}</div>
+          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{rendered[0]}</div>
         </div>
         <div>
           <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_b).upper()}</div>
-          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_b, ranges_b)}</div>
+          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{rendered[1]}</div>
         </div>
       </div>"""
     else:
@@ -212,17 +217,18 @@ def generate_html_report(batch: BatchResult, title: str = "Winnow Report",
     else:
         cluster_html = '<p style="color:var(--body);">No clusters formed — no pair crossed the review threshold.</p>'
 
-    rendered = ({p: len(_highlighted_source(p, []).encode("utf-8")) for p in batch.paths.values()}
-                if max_source_bytes is not None else {})
     budget = max_source_bytes
     sections = []
     for i, r in enumerate(batch.pairwise):
-        with_source = budget is None or rendered[r.file_a] + rendered[r.file_b] <= budget
-        if budget is not None:
-            # once a pair misses out, so do all less similar ones
-            budget = budget - rendered[r.file_a] - rendered[r.file_b] if with_source else 0
+        rendered = _rendered_sources(r) if budget is None or budget > 0 else None
+        if budget is not None and rendered is not None:
+            size = sum(len(s.encode("utf-8")) for s in rendered)  # as sent, highlighting included
+            if size <= budget:
+                budget -= size
+            else:
+                rendered, budget = None, 0  # once a pair misses out, so do all less similar ones
         sections.append(_pair_section(r, _id_from_path(r.file_a, batch.paths),
-                                      _id_from_path(r.file_b, batch.paths), i, with_source))
+                                      _id_from_path(r.file_b, batch.paths), i, rendered))
     pair_sections = "\n".join(sections)
 
     n_clean = sum(1 for r in batch.pairwise if _verdict(r.file_similarity) == "CLEAN")
