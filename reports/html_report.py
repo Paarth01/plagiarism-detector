@@ -22,6 +22,7 @@ from __future__ import annotations
 import html
 import math
 import sys
+import warnings
 from itertools import combinations
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -29,18 +30,37 @@ from typing import Dict, List, Tuple
 sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
-from batch_analysis import BatchResult, _verdict, _id_from_path, REVIEW_THRESHOLD  # noqa: E402
+from batch_analysis import (BatchResult, _verdict, _id_from_path, REVIEW_THRESHOLD,  # noqa: E402
+                            exit_if_unparseable, run_batch_analysis)
 from design_tokens import page_shell                                                # noqa: E402
+from ast_utils import read_source                                                  # noqa: E402
 
 VERDICT_CLASS = {"BLATANT": "blatant", "NEEDS_REVIEW": "review", "CLEAN": "clean"}
+
+
+def shorten(name: str, limit: int = 64) -> str:
+    """name, cut in the middle if longer than limit, so names that differ only
+    at either end stay distinct. Names repeat in every pair, so a report of
+    long names would otherwise grow with their length times the pair count."""
+    if len(name) <= limit:
+        return name
+    keep = (limit - 1) // 2
+    return name[:keep] + "…" + name[-(limit - 1 - keep):]
 
 
 def _badge(verdict: str) -> str:
     return f'<span class="verdict-badge {VERDICT_CLASS[verdict]}">{verdict.replace("_", " ")}</span>'
 
 
+def _source_lines(path: str) -> List[str]:
+    # Split only where Python's tokenizer does (read_text has already turned \r\n and \r into
+    # \n), so row numbers match the AST's: str.splitlines() also splits on \f, \x85, U+2028...
+    text = read_source(path)
+    return text.removesuffix("\n").split("\n") if text else []
+
+
 def _highlighted_source(path: str, matched_ranges: List[tuple]) -> str:
-    lines = Path(path).read_text().splitlines()
+    lines = _source_lines(path)
     matched_lines = set()
     for start, end in matched_ranges:
         matched_lines.update(range(start, end + 1))
@@ -103,27 +123,46 @@ def _cluster_graph_svg(members: List[str], similarity_lookup: Dict[frozenset, fl
     </svg>"""
 
 
-def _pair_section(result, id_a: str, id_b: str, index: int) -> str:
-    ranges_a = [m.lines_a for m in result.matches]
-    ranges_b = [m.lines_b for m in result.matches]
+def _rendered_sources(result) -> Tuple[str, str]:
+    """Both files of a pair as highlighted code rows."""
+    return (_highlighted_source(result.file_a, [m.lines_a for m in result.matches]),
+            _highlighted_source(result.file_b, [m.lines_b for m in result.matches]))
 
+
+def _pair_section(result, id_a: str, id_b: str, index: int, rendered: Tuple[str, str] | None) -> str:
+    """rendered: _rendered_sources(result), or None to leave the source out."""
     match_rows = "\n".join(
-        f'<tr><td class="mono">{html.escape(m.func_a)}()</td><td class="mono">{html.escape(m.func_b)}()</td>'
+        f'<tr><td class="mono">{html.escape(shorten(m.func_a))}()</td><td class="mono">{html.escape(shorten(m.func_b))}()</td>'
         f'<td class="mono">{m.similarity:.0%}</td><td class="mono" style="color:var(--muted); font-size:11px;">{m.match_type}</td></tr>'
         for m in result.matches
     )
     if result.unmatched_a:
         match_rows += (
             f'<tr><td colspan="4" style="color:var(--muted); font-size:12px; font-style:italic;">'
-            f'Unmatched in {html.escape(id_a)}: {html.escape(", ".join(result.unmatched_a))}</td></tr>'
+            f'Unmatched in {html.escape(id_a)}: {html.escape(", ".join(map(shorten, result.unmatched_a)))}</td></tr>'
         )
     if result.unmatched_b:
         match_rows += (
             f'<tr><td colspan="4" style="color:var(--muted); font-size:12px; font-style:italic;">'
-            f'Unmatched in {html.escape(id_b)}: {html.escape(", ".join(result.unmatched_b))}</td></tr>'
+            f'Unmatched in {html.escape(id_b)}: {html.escape(", ".join(map(shorten, result.unmatched_b)))}</td></tr>'
         )
 
     verdict = _verdict(result.file_similarity)
+
+    if rendered is not None:
+        sources = f"""<div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
+        <div>
+          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_a).upper()}</div>
+          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{rendered[0]}</div>
+        </div>
+        <div>
+          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_b).upper()}</div>
+          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{rendered[1]}</div>
+        </div>
+      </div>"""
+    else:
+        sources = ('<p style="color:var(--muted); font-size:13px;">Source omitted to keep the report small; '
+                   'the most similar pairs show theirs.</p>')
 
     return f"""
     <section class="pair-detail panel" id="pair-{index}" style="padding:24px; margin-top:16px;">
@@ -138,21 +177,17 @@ def _pair_section(result, id_a: str, id_b: str, index: int) -> str:
         <thead><tr><th>{html.escape(id_a)} fn</th><th>{html.escape(id_b)} fn</th><th>Similarity</th><th>Match type</th></tr></thead>
         <tbody>{match_rows}</tbody>
       </table>
-      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
-        <div>
-          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_a).upper()}</div>
-          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_a, ranges_a)}</div>
-        </div>
-        <div>
-          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_b).upper()}</div>
-          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_b, ranges_b)}</div>
-        </div>
-      </div>
+      {sources}
     </section>
     """
 
 
-def generate_html_report(batch: BatchResult, title: str = "Winnow Report") -> str:
+def generate_html_report(batch: BatchResult, title: str = "Winnow Report",
+                         max_source_bytes: int | None = None) -> str:
+    """max_source_bytes caps the rendered source embedded across all pair
+    sections (each pair shows both files in full, so a file appears once per
+    pair it is in). Pairs come most similar first and keep their source until
+    one doesn't fit; None embeds every pair's."""
     similarity_lookup: Dict[frozenset, float] = {}
     for r in batch.pairwise:
         id_a = _id_from_path(r.file_a, batch.paths)
@@ -182,10 +217,19 @@ def generate_html_report(batch: BatchResult, title: str = "Winnow Report") -> st
     else:
         cluster_html = '<p style="color:var(--body);">No clusters formed — no pair crossed the review threshold.</p>'
 
-    pair_sections = "\n".join(
-        _pair_section(r, _id_from_path(r.file_a, batch.paths), _id_from_path(r.file_b, batch.paths), i)
-        for i, r in enumerate(batch.pairwise)
-    )
+    budget = max_source_bytes
+    sections = []
+    for i, r in enumerate(batch.pairwise):
+        rendered = _rendered_sources(r) if budget is None or budget > 0 else None
+        if budget is not None and rendered is not None:
+            size = sum(len(s.encode("utf-8")) for s in rendered)  # as sent, highlighting included
+            if size <= budget:
+                budget -= size
+            else:
+                rendered, budget = None, 0  # once a pair misses out, so do all less similar ones
+        sections.append(_pair_section(r, _id_from_path(r.file_a, batch.paths),
+                                      _id_from_path(r.file_b, batch.paths), i, rendered))
+    pair_sections = "\n".join(sections)
 
     n_clean = sum(1 for r in batch.pairwise if _verdict(r.file_similarity) == "CLEAN")
     n_flagged = len(batch.pairwise) - n_clean
@@ -224,9 +268,18 @@ def generate_html_report(batch: BatchResult, title: str = "Winnow Report") -> st
     return page_shell(title, body)
 
 
+def report_for_files(paths: Dict[str, str], title: str = "Winnow Report",
+                     max_source_bytes: int | None = None) -> str:
+    """Analyse {submission_id: path} and render the report. api/main.py runs
+    this in a child process it can stop."""
+    with warnings.catch_warnings():
+        # an invalid escape like '\d' warns on every parse; uploads would flood the log
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return generate_html_report(run_batch_analysis(paths), title, max_source_bytes)
+
+
 if __name__ == "__main__":
     import argparse
-    from batch_analysis import run_batch_analysis
     import glob
 
     parser = argparse.ArgumentParser(description="Generate an HTML plagiarism report for a directory of submissions.")
@@ -236,8 +289,9 @@ if __name__ == "__main__":
 
     files = sorted(glob.glob(str(Path(args.directory) / "*.py")))
     paths = {Path(f).stem: f for f in files}
+    exit_if_unparseable(files)
     batch = run_batch_analysis(paths)
 
     html_content = generate_html_report(batch)
-    Path(args.output).write_text(html_content)
+    Path(args.output).write_text(html_content, encoding="utf-8")
     print(f"Report written to {args.output}")

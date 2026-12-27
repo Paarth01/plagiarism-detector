@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 from tokenizer import tokenize_source, token_string  # noqa: E402
 from fingerprint import winnow, jaccard_similarity   # noqa: E402
 from gst import greedy_string_tiling                  # noqa: E402
+from ast_utils import read_source                     # noqa: E402
 
 
 # Thresholds roughly mirroring JPlag's published convention (0-5% = clean,
@@ -37,7 +38,7 @@ class ComparisonResult:
 
 
 def compare_files(path_a: str, path_b: str, k: int = 15, w: int = 4) -> ComparisonResult:
-    src_a, src_b = Path(path_a).read_text(), Path(path_b).read_text()
+    src_a, src_b = read_source(path_a), read_source(path_b)
 
     ts_a = token_string(tokenize_source(src_a))
     ts_b = token_string(tokenize_source(src_b))

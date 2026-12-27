@@ -27,12 +27,20 @@ from __future__ import annotations
 import ast
 import hashlib
 import sys
+import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 from normalize import normalize  # noqa: E402
+
+
+def read_source(path) -> str:
+    """A Python file's text, decoded as Python decodes it (a PEP 263 coding
+    line or a BOM, else UTF-8), with \\r\\n and \\r read as \\n."""
+    with tokenize.open(path) as f:
+        return f.read()
 
 
 @dataclass
@@ -60,7 +68,11 @@ def extract_functions(source: str) -> List[FunctionUnit]:
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             end_line = getattr(node, "end_lineno", node.lineno)
-            normalized_node = normalize(node)
+            try:
+                normalized_node = normalize(node)  # each pass copies, so node is untouched on failure
+            except RecursionError:
+                # e.g. copy propagation folding a long x1 = x0 + 1 chain into one deep expression
+                normalized_node = node
             unit = FunctionUnit(name=node.name, lineno=node.lineno, end_lineno=end_line, node=node)
             unit.structural_seq = serialize_structure(normalized_node)
             unit.structural_hash = _hash_string(unit.structural_seq)

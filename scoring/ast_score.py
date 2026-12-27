@@ -20,11 +20,11 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
-from ast_utils import extract_functions, FunctionUnit  # noqa: E402
+from ast_utils import extract_functions, read_source, FunctionUnit  # noqa: E402
 from gst import greedy_string_tiling                     # noqa: E402
 
 
@@ -48,10 +48,16 @@ class ASTComparisonResult:
     file_similarity: float
 
 
-def compare_asts(path_a: str, path_b: str, gst_min_match: int = 5) -> ASTComparisonResult:
-    src_a, src_b = Path(path_a).read_text(), Path(path_b).read_text()
-    funcs_a = extract_functions(src_a)
-    funcs_b = extract_functions(src_b)
+def file_functions(path: str) -> List[FunctionUnit]:
+    return extract_functions(read_source(path))
+
+
+def compare_asts(path_a: str, path_b: str, gst_min_match: int = 5,
+                 units: Optional[Dict[str, List[FunctionUnit]]] = None) -> ASTComparisonResult:
+    """units maps a path to its file_functions(), so a batch that compares each
+    file with every other one extracts and normalises it once, not once per pair."""
+    funcs_a = units[path_a] if units else file_functions(path_a)
+    funcs_b = units[path_b] if units else file_functions(path_b)
 
     candidates: List[FunctionMatch] = []
     for fa in funcs_a:

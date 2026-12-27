@@ -13,8 +13,10 @@ COPY scoring/ scoring/
 COPY reports/ reports/
 COPY api/ api/
 
-# Render (and most PaaS providers) inject $PORT at runtime -- the app
-# reads this in api/main.py's __main__ block, so no hardcoded port here.
+# Render (and most PaaS providers) inject $PORT at runtime, so no hardcoded
+# port here. Started as a module rather than with `python3 api/main.py`:
+# each analysis runs in a spawned child process, and a child re-runs the
+# parent's main script, which would re-import FastAPI for every request.
 EXPOSE 8000
 
-CMD ["python3", "api/main.py"]
+CMD ["sh", "-c", "exec python3 -m uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

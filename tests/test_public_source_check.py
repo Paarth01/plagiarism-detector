@@ -25,6 +25,36 @@ from public_source_check import check_public_source
 FIXTURES = Path(__file__).parent.parent / "data" / "obfuscation_tests"
 
 
+def test_fragment_extraction_reads_bare_cr_line_breaks():
+    src = "# comment\rdef calculate_shipping_cost(x):\r    return x\r"  # Python accepts \r alone
+    texts = [f.text for f in extract_search_fragments(src)]  # was an IndexError
+    assert "def calculate_shipping_cost(x):" in texts
+
+
+def test_the_configured_check_reads_a_bom_file(tmp_path, monkeypatch):
+    import public_source_check
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token-for-testing")
+    monkeypatch.setattr(public_source_check, "search_fragments", lambda texts: [])  # no network
+    src = "def calculate_shipping_cost(weight, distance):\n    return weight * distance\n"
+    (tmp_path / "bom.py").write_bytes(b"\xef\xbb\xbf" + src.encode())
+    (tmp_path / "plain.py").write_bytes(src.encode())
+    checked = [check_public_source(str(tmp_path / n)).fragments_checked for n in ("bom.py", "plain.py")]
+    assert checked[0] == checked[1] and checked[0]
+
+
+def test_a_token_never_reaches_the_log(monkeypatch, caplog):
+    import urllib.request
+
+    def bad_header(*args, **kwargs):  # what urllib raises for a token with a newline in it
+        raise ValueError("Invalid header value b'Bearer ghp_secretvalue\\n'")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_secretvalue\n")
+    monkeypatch.setattr(urllib.request, "urlopen", bad_header)
+    with caplog.at_level("DEBUG"):
+        assert search_fragment("some fragment text").error == "Couldn't reach GitHub"
+    assert "ghp_secretvalue" not in caplog.text  # logger.exception wrote the message and traceback
+    assert "ValueError" in caplog.text
+
+
 def test_fragment_extraction_skips_boilerplate():
     src = "import os\nfrom pathlib import Path\n\ndef f(): pass\n"
     fragments = extract_search_fragments(src)
@@ -86,6 +116,59 @@ def test_is_configured_reflects_env_var():
         os.environ.pop("GITHUB_TOKEN", None)
         if old_token is not None:
             os.environ["GITHUB_TOKEN"] = old_token
+
+
+def test_github_failures_are_reported_without_their_details(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def unreachable(*args, **kwargs):
+        raise urllib.error.URLError("proxy internal-host.example:3128 refused")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token-for-testing")
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    result = search_fragment("some fragment text")
+    assert result.error == "Couldn't reach GitHub"  # was 'Request failed: <urlopen error ...>'
+    assert result.matches == []
+
+
+def test_an_error_body_that_fails_to_arrive_is_still_an_error_result(monkeypatch):
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    class Truncated(urllib.error.HTTPError):
+        def read(self, *args):
+            raise http.client.IncompleteRead(b"")
+
+    def fails(*args, **kwargs):
+        raise Truncated("https://api.github.com", 422, "Unprocessable", {}, None)
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token-for-testing")
+    monkeypatch.setattr(urllib.request, "urlopen", fails)
+    result = search_fragment("some fragment text")  # raised, and the whole check became a 500
+    assert result.error == "GitHub returned an error (HTTP 422)"
+
+
+def test_searches_are_paced_across_concurrent_checks(monkeypatch):
+    import threading
+    import time
+    import github_search
+
+    calls = []
+
+    def record(text, language):
+        calls.append(time.monotonic())
+        return github_search.FragmentSearchResult(text, [])
+    monkeypatch.setattr(github_search, "search_fragment", record)
+    monkeypatch.setattr(github_search, "_last_call", float("-inf"))
+    threads = [threading.Thread(target=github_search.search_fragments, args=(["a", "b"],),
+                                kwargs={"pause_seconds": 0.3}) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    times = sorted(calls)
+    assert len(times) == 4
+    assert min(b - a for a, b in zip(times, times[1:])) >= 0.29  # each check paced only itself
 
 
 def test_check_public_source_degrades_honestly_without_token():

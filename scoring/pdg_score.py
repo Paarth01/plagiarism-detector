@@ -26,7 +26,7 @@ from typing import List
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
-from ast_utils import extract_functions       # noqa: E402
+from ast_utils import extract_functions, read_source  # noqa: E402
 from pdg import build_pdg, pdg_similarity     # noqa: E402
 from normalize import normalize                # noqa: E402
 
@@ -47,7 +47,7 @@ class PDGComparisonResult:
 
 
 def compare_pdgs(path_a: str, path_b: str) -> PDGComparisonResult:
-    src_a, src_b = Path(path_a).read_text(), Path(path_b).read_text()
+    src_a, src_b = read_source(path_a), read_source(path_b)
     funcs_a = extract_functions(src_a)
     funcs_b = extract_functions(src_b)
 
