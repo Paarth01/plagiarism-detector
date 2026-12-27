@@ -2,7 +2,7 @@
 Compiler-style normalization passes, applied to a function's AST before
 structural serialization. Each pass targets one obfuscation technique;
 tests/test_obfuscation_resistance.py measures them on the fixtures in
-data/obfuscation_tests/ (no fixture exercises pass 3):
+data/obfuscation_tests/:
 
   1. Dead Code Elimination   -> defeats "inject irrelevant computations"
   2. Copy Propagation         -> defeats "split one line into several"

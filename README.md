@@ -48,7 +48,7 @@ baseline, measures it, and adds layers aimed at what the baseline misses.
       (`core/fragment_extraction.py`, `core/github_search.py`,
       `scoring/public_source_check.py`, `/check-public-source`); needs a
       `GITHUB_TOKEN`
-- [x] Unit tests — 94 passing (`tests/`), run in CI
+- [x] Unit tests — 96 passing (`tests/`), run in CI
 - [x] Benchmark script against JPlag v5.1.0
       (`benchmarks/run_jplag_benchmark.py`; needs Java 21 and the JPlag
       jar, neither in the repo)
@@ -102,7 +102,7 @@ case that justifies this layer's existence:
 | **Branch swap + negated condition** (`if x: A else: B` &rarr; `if not x: B else: A`; `data/pdg_tests/original2.py` vs `branch_swap.py`) | **83.3%** | **100%** |
 | Dead code injection (`data/obfuscation_tests/original.py` vs `attack_dead_code.py`, after normalization) | 100% | 100% |
 | Genuinely different logic (the two `process()` functions in `tests/test_obfuscation_resistance.py`) | 34.9% | **0%** |
-| Aliased accumulator + split statement (`data/obfuscation_tests/attack_reorder.py`) | 91.8% | **0%** |
+| Aliased accumulator + split statement (`data/obfuscation_tests/attack_alias.py`) | 91.8% | **0%** |
 
 PDG similarity is all-or-nothing on small functions: one extra alias node
 gives 0% on the last row, so its 0% on different logic does not by itself
@@ -286,20 +286,30 @@ passes:
 |---|---|---|---|
 | Statement splitting (`x=a*a; y=x+b` vs `y=a*a+b`) | 84.2% | **100%** | Solved (copy propagation) |
 | Injected dead code (unused dummy vars) | 0%\* | **100%** | Solved (dead code elimination) |
-| Aliased accumulator + split statement (`attack_reorder.py`; despite the name, no statements are reordered) | 0%\* | **91.8%** | Caught by copy propagation |
+| Aliased accumulator + split statement (`attack_alias.py`) | 0%\* | **91.8%** | Caught by copy propagation |
 | Loop-type conversion (`for` &harr; `while`) | 0%\* | **100%** | Solved for the counting-loop idiom (loop canonicalization) — scoped, see below |
+| Reordered independent statements (`attack_statement_reorder.py` vs `reorder_original.py`) | 90.7% | **100%** (86.5% without the reordering pass) | Solved (dependency-aware canonical reordering) |
 
 \* These 5–8-line files share no Winnowing fingerprints (k=15), so they fall
 below the 15% pre-filter and GST is never run. GST run directly on the same
 token strings scores 72.0%, 60.3% and 47.9%. The files are in
-`data/obfuscation_tests/`; the "after" scores compare each with `original.py`.
+`data/obfuscation_tests/`; the "after" scores compare each with `original.py`,
+except the last row, which has its own original.
 
 Copy propagation and dead code elimination account for the first three
-rows. A third pass, dependency-aware canonical statement reordering
-(`canonicalize_order`, a dependency DAG with a topological sort), is
-implemented but no fixture or test exercises it: removing it leaves every
-score above and all 94 tests unchanged. The passes don't push genuinely
-different code over the line: the two `process()` functions in
+rows. The last row is dependency-aware canonical statement reordering
+(`canonicalize_order`): a dependency DAG over each block, sorted
+topologically with ties broken by each statement's structure, so any
+shuffle of the same independent statements comes out in one order. The
+fixture shuffles four short setup statements. Two of them are only 4 AST
+nodes, below GST's 5-node minimum tile, so once they move GST can't match
+them and the AST layer scores 86.5% without the pass; with it the two
+functions match exactly.
+`test_reordering_keeps_dependent_statements_in_order` checks that it only
+moves statements that share no variables. It tracks plain variable reads
+and writes only, so a call that mutates an object (`flags.append(x)`) is
+not ordered against a later read of that object. The passes don't push
+genuinely different code over the line: the two `process()` functions in
 `test_normalization_does_not_create_false_positives` score 34.9% after
 normalization, below the 40% review threshold (the test itself asserts
 only that the score stays under 50%).
@@ -454,8 +464,9 @@ tests/
   test_pdg.py          # PDG construction and similarity
   test_style.py        # stylometric features and the style heuristic's mechanics
   test_public_source_check.py  # fragment selection and the GitHub client (mocked)
-  test_obfuscation_resistance.py  # locks in the four obfuscation cases, checks the
-                                    # loop rewrite abstains on a non-idiom while-loop,
+  test_obfuscation_resistance.py  # locks in the five obfuscation cases, checks the
+                                    # loop rewrite abstains on a non-idiom while-loop and
+                                    # reordering keeps dependent statements in order,
                                     # and checks different code stays under 50%
 data/sample_submissions/
                      # example files for manual testing, including the
@@ -464,7 +475,8 @@ data/class_submissions/
                      # 5-submission set demoing a realistic plagiarism ring
 data/obfuscation_tests/
                      # adversarial test cases: one per obfuscation technique
-                     # (dead code, statement splitting, reordering, loop conversion)
+                     # (dead code, statement splitting, an alias, loop conversion,
+                     # reordered independent statements)
 data/pdg_tests/      # PDG cases, including the branch swap
 data/style_samples/  # 4 illustrative style samples
 ```
@@ -513,7 +525,7 @@ python3 -m pytest tests/ -v
   command is in the script).
 - **Explicit about limitations**: in this project's tests, the token
   pipeline is the layer the obfuscation cases defeat (0% on three of the
-  four). In one study, MOSS, which has no defense against automated
+  five). In one study, MOSS, which has no defense against automated
   obfuscation, gave automatically reordered and padded copies a median
   similarity of 7.5%, while JPlag, also token-based but with token-sequence
   normalization, gave 100% [5]. Later phases exist to address that, not
@@ -524,7 +536,7 @@ python3 -m pytest tests/ -v
 | Phase | What | Status |
 |---|---|---|
 | 1 | Token fingerprinting + GST | Copy-paste and renaming (done) |
-| 2 | AST structural comparison + normalization passes + JPlag benchmark | Function reordering, renaming, dead code, split statements, aliased variables, counting while-loops (done) |
+| 2 | AST structural comparison + normalization passes + JPlag benchmark | Function reordering, renaming, dead code, split statements, aliased variables, reordered independent statements, counting while-loops (done) |
 | 3 | Clustering + HTML report | Groups multi-way rings, shows matched functions side by side (done) |
 | 4 | FastAPI + Docker | Web upload UI and container deployment (done) |
 | 5 | PDG (done) + CodeBERT embeddings (not built) | PDG: branch swaps with negated conditions; embeddings: code with no shared syntax |

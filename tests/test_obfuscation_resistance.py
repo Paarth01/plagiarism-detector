@@ -7,6 +7,7 @@ from the actual benchmark run documented in README.md — re-run
 scoring/ast_score.py manually if these ever need updating.
 """
 
+import ast
 import sys
 from pathlib import Path
 
@@ -14,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 
 from ast_score import compare_asts
+from normalize import canonicalize_order
 
 FIXTURES = Path(__file__).parent.parent / "data" / "obfuscation_tests"
 ORIGINAL = str(FIXTURES / "original.py")
@@ -34,13 +36,43 @@ def test_dead_code_injection_now_caught_at_high_confidence():
     assert result.file_similarity >= 0.95
 
 
-def test_independent_reorder_now_caught_at_high_confidence():
+def test_aliased_accumulator_caught_by_copy_propagation():
     # Before normalization: 0% from the token pipeline (no shared fingerprints,
     #   so the pre-filter skipped GST; GST alone gives 60.3%)
-    # After normalization:  91.8% -- copy propagation (despite its name, the
-    #   fixture reorders no statements; it adds an alias and splits n * n)
-    result = compare_asts(ORIGINAL, str(FIXTURES / "attack_reorder.py"))
+    # After normalization:  91.8% -- copy propagation folds the alias and the
+    #   split n * n back into the original's shape
+    result = compare_asts(ORIGINAL, str(FIXTURES / "attack_alias.py"))
     assert result.file_similarity >= 0.80
+
+
+def test_reordered_independent_statements_match_exactly():
+    """
+    attack_statement_reorder.py is reorder_original.py with its four short,
+    independent setup statements shuffled (and every name changed).
+    Dependency-aware canonical reordering puts both in one order, so the
+    functions match exactly. Without that pass the AST layer scores 86.5%:
+    two of the statements are only 4 AST nodes, below GST's 5-node minimum
+    tile, so once they move GST can't match them. (The token pipeline gives
+    90.7%.)
+    """
+    result = compare_asts(str(FIXTURES / "reorder_original.py"), str(FIXTURES / "attack_statement_reorder.py"))
+    assert result.file_similarity == 1.0
+    assert [m.match_type for m in result.matches] == ["EXACT_STRUCTURAL"]
+
+
+def test_reordering_keeps_dependent_statements_in_order():
+    """
+    The reordering pass may only move statements that share no variables;
+    otherwise two programs that compute different things could normalize
+    to the same one.
+    """
+    def body_after_pass(src):
+        return [ast.unparse(s) for s in canonicalize_order(ast.parse(src).body[0]).body]
+
+    # independent: sorted by structure, so the Add statement moves ahead of the Mult one
+    assert body_after_pass("def f(a, b):\n    x = a * 2\n    y = b + 1\n") == ["y = b + 1", "x = a * 2"]
+    # dependent: y reads x, so x stays first although y sorts first by structure
+    assert body_after_pass("def f(a):\n    x = a * 2\n    y = x + 1\n") == ["x = a * 2", "y = x + 1"]
 
 
 def test_loop_conversion_now_solved_for_the_counting_idiom():
