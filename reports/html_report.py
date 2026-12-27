@@ -30,10 +30,21 @@ from typing import Dict, List, Tuple
 sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
-from batch_analysis import BatchResult, _verdict, _id_from_path, REVIEW_THRESHOLD, run_batch_analysis  # noqa: E402
+from batch_analysis import (BatchResult, _verdict, _id_from_path, REVIEW_THRESHOLD,  # noqa: E402
+                            exit_if_unparseable, run_batch_analysis)
 from design_tokens import page_shell                                                # noqa: E402
 
 VERDICT_CLASS = {"BLATANT": "blatant", "NEEDS_REVIEW": "review", "CLEAN": "clean"}
+
+
+def shorten(name: str, limit: int = 64) -> str:
+    """name, cut in the middle if longer than limit, so names that differ only
+    at either end stay distinct. Names repeat in every pair, so a report of
+    long names would otherwise grow with their length times the pair count."""
+    if len(name) <= limit:
+        return name
+    keep = (limit - 1) // 2
+    return name[:keep] + "…" + name[-(limit - 1 - keep):]
 
 
 def _badge(verdict: str) -> str:
@@ -116,19 +127,19 @@ def _pair_section(result, id_a: str, id_b: str, index: int, with_source: bool = 
     ranges_b = [m.lines_b for m in result.matches]
 
     match_rows = "\n".join(
-        f'<tr><td class="mono">{html.escape(m.func_a)}()</td><td class="mono">{html.escape(m.func_b)}()</td>'
+        f'<tr><td class="mono">{html.escape(shorten(m.func_a))}()</td><td class="mono">{html.escape(shorten(m.func_b))}()</td>'
         f'<td class="mono">{m.similarity:.0%}</td><td class="mono" style="color:var(--muted); font-size:11px;">{m.match_type}</td></tr>'
         for m in result.matches
     )
     if result.unmatched_a:
         match_rows += (
             f'<tr><td colspan="4" style="color:var(--muted); font-size:12px; font-style:italic;">'
-            f'Unmatched in {html.escape(id_a)}: {html.escape(", ".join(result.unmatched_a))}</td></tr>'
+            f'Unmatched in {html.escape(id_a)}: {html.escape(", ".join(map(shorten, result.unmatched_a)))}</td></tr>'
         )
     if result.unmatched_b:
         match_rows += (
             f'<tr><td colspan="4" style="color:var(--muted); font-size:12px; font-style:italic;">'
-            f'Unmatched in {html.escape(id_b)}: {html.escape(", ".join(result.unmatched_b))}</td></tr>'
+            f'Unmatched in {html.escape(id_b)}: {html.escape(", ".join(map(shorten, result.unmatched_b)))}</td></tr>'
         )
 
     verdict = _verdict(result.file_similarity)
@@ -201,7 +212,8 @@ def generate_html_report(batch: BatchResult, title: str = "Winnow Report",
     else:
         cluster_html = '<p style="color:var(--body);">No clusters formed — no pair crossed the review threshold.</p>'
 
-    rendered = {p: len(_highlighted_source(p, [])) for p in batch.paths.values()} if max_source_bytes else {}
+    rendered = ({p: len(_highlighted_source(p, []).encode("utf-8")) for p in batch.paths.values()}
+                if max_source_bytes is not None else {})
     budget = max_source_bytes
     sections = []
     for i, r in enumerate(batch.pairwise):
@@ -271,6 +283,7 @@ if __name__ == "__main__":
 
     files = sorted(glob.glob(str(Path(args.directory) / "*.py")))
     paths = {Path(f).stem: f for f in files}
+    exit_if_unparseable(files)
     batch = run_batch_analysis(paths)
 
     html_content = generate_html_report(batch)

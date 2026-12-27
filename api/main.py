@@ -31,10 +31,12 @@ ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "core"))
 sys.path.insert(0, str(ROOT / "scoring"))
 sys.path.insert(0, str(ROOT / "reports"))
+sys.path.insert(0, str(ROOT / "api"))
 
-from html_report import report_for_files        # noqa: E402
+from html_report import report_for_files, shorten  # noqa: E402
 from design_tokens import page_shell            # noqa: E402
 from public_source_check import check_public_source  # noqa: E402
+from isolated import run_isolated as _run_isolated  # noqa: E402
 
 app = FastAPI(title="Winnow — Code Similarity Detector", version="2.0.0")
 logger = logging.getLogger("winnow")
@@ -47,6 +49,8 @@ warnings.filterwarnings("ignore", category=SyntaxWarning)
 # that is stopped after ANALYSIS_TIMEOUT seconds. The other limits refuse what is clearly too
 # big up front, with a message saying which limit, and bound memory.
 ANALYSIS_TIMEOUT = float(os.environ.get("WINNOW_ANALYSIS_TIMEOUT", 60))
+if not 0 < ANALYSIS_TIMEOUT <= 24 * 3600:  # 'inf' overflowed the wait and made every analysis a 500
+    raise ValueError("WINNOW_ANALYSIS_TIMEOUT must be more than 0 and at most 86400 seconds")
 MAX_FILES = int(os.environ.get("WINNOW_MAX_FILES", 50))
 MAX_SOURCE_BYTES = int(os.environ.get("WINNOW_MAX_SOURCE_KB", 200)) * 1024  # all files together
 MAX_FUNCTION_NODES = int(os.environ.get("WINNOW_MAX_FUNCTION_NODES", 2000))  # one function
@@ -54,15 +58,6 @@ MAX_TOTAL_NODES = int(os.environ.get("WINNOW_MAX_NODES", 30000))  # all function
 MIN_FUNCTION_CHARGE = 30  # nodes charged per function, so thousands of tiny ones count too
 MAX_BODY_BYTES = MAX_SOURCE_BYTES + 64 * 1024  # room for the multipart headers
 MAX_REPORT_SOURCE_BYTES = 5 * 1024 * 1024  # rendered source embedded in a report
-MAX_ID_CHARS = 64  # a submission's name, shown several times per pair in the report
-
-_spawn = multiprocessing.get_context("spawn")  # a fresh interpreter: fork is unsafe in a threaded server
-
-
-def _run_isolated(fn, *args):
-    """fn(*args) in a child process, stopped after ANALYSIS_TIMEOUT seconds."""
-    with _spawn.Pool(1) as pool:  # leaving the block terminates the child, finished or not
-        return pool.apply_async(fn, args).get(timeout=ANALYSIS_TIMEOUT)
 
 # One analysis and one public check at a time: the GIL gives no throughput past one, memory would
 # add up, and the public check's pauses would otherwise hold threadpool workers.
@@ -399,7 +394,7 @@ def analyze(files: List[UploadFile] = File(...)):
         paths = {}
         seen_ids = set()
         for i, (filename, source) in enumerate(sources):
-            stem = Path(filename).stem[:MAX_ID_CHARS]
+            stem = shorten(Path(filename).stem)  # shown several times per pair in the report
             # de-duplicate identical stems (e.g. two uploads both named "solution.py")
             sid = stem
             counter = 1
@@ -413,7 +408,8 @@ def analyze(files: List[UploadFile] = File(...)):
             paths[sid] = str(dest)
 
         try:
-            html = _run_isolated(report_for_files, paths, "Code Similarity Report", MAX_REPORT_SOURCE_BYTES)
+            html = _run_isolated(ANALYSIS_TIMEOUT, report_for_files, paths, "Code Similarity Report",
+                                 MAX_REPORT_SOURCE_BYTES)
         except multiprocessing.TimeoutError:
             raise HTTPException(status_code=413, detail=(
                 f"The analysis took longer than {ANALYSIS_TIMEOUT:g} s, so it was stopped. "

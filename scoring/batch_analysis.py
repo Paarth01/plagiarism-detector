@@ -13,6 +13,7 @@ Pipeline:
 
 from __future__ import annotations
 
+import ast
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,6 +76,17 @@ def run_batch_analysis(submission_paths: Dict[str, str]) -> BatchResult:
     )
 
 
+def exit_if_unparseable(paths) -> None:
+    """For the CLIs: a file that doesn't parse has no functions, so it would
+    score 0% (CLEAN) against everything. Stop and name it instead, as the web
+    API does with a 400."""
+    for path in paths:
+        try:
+            ast.parse(Path(path).read_text(encoding="utf-8-sig"))
+        except (SyntaxError, UnicodeDecodeError, ValueError) as e:
+            sys.exit(f"{path} can't be parsed: {e}")
+
+
 def _id_from_path(path: str, submission_paths: Dict[str, str]) -> str:
     for sid, p in submission_paths.items():
         if p == path:
@@ -95,6 +107,7 @@ if __name__ == "__main__":
 
     files = sorted(glob.glob(str(Path(args.directory) / "*.py")))
     paths = {Path(f).stem: f for f in files}
+    exit_if_unparseable(files)
 
     result = run_batch_analysis(paths)
 

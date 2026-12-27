@@ -4,6 +4,8 @@ behaviour that was wrong before.
 """
 
 import multiprocessing
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -180,9 +182,10 @@ def test_a_slow_analysis_is_stopped_at_the_timeout(client, monkeypatch):
 
 
 def test_long_file_names_are_shortened_in_the_report(client):
-    resp = _analyze(client, ("x" * 300 + "a.py", CODE), ("x" * 300 + "b.py", CODE))
+    resp = _analyze(client, ("x" * 300 + "_anderson.py", CODE), ("x" * 300 + "_andrews.py", CODE))
     assert resp.status_code == 200
-    assert "x" * 65 not in resp.text  # each name appeared about 4 times per pair: 4,000-character names gave 226 MB
+    assert "x" * 64 not in resp.text  # each name appeared about 4 times per pair: 4,000-character names gave 226 MB
+    assert "_anderson" in resp.text and "_andrews" in resp.text  # cutting only the tail made them a and a_1
 
 
 def test_the_public_check_has_no_node_limits(client, monkeypatch):
@@ -196,8 +199,54 @@ def test_a_coding_line_naming_a_non_text_codec_is_a_400(client):
     assert resp.json()["detail"] == "rot.py can't be decoded; save it as UTF-8."
 
 
+def _exit_at_once(*args):
+    os._exit(3)  # a crash: no answer, no exception
+
+
+def test_a_crashed_analysis_is_reported_at_once(client, monkeypatch):
+    monkeypatch.setattr(main, "ANALYSIS_TIMEOUT", 30)
+    monkeypatch.setattr(main, "report_for_files", _exit_at_once)
+    start = time.monotonic()
+    resp = _analyze(client, ("a.py", CODE), ("b.py", CODE))
+    assert resp.status_code == 500  # was a 413 'took longer than' after the whole timeout
+    assert time.monotonic() - start < 15
+
+
+def _heartbeat(path):
+    while True:
+        with open(path, "a") as f:
+            f.write(".")
+        time.sleep(0.1)
+
+
+def test_the_analysis_process_exits_with_the_server(tmp_path):
+    beats = tmp_path / "beats"
+    server = subprocess.Popen([sys.executable, "-c", (
+        "import sys; sys.path[:0] = sys.argv[1:3]; import isolated, test_api; "
+        "isolated.run_isolated(600, test_api._heartbeat, sys.argv[3])"),
+        str(Path(main.__file__).parent), str(Path(__file__).parent), str(beats)])
+    try:
+        deadline = time.monotonic() + 60
+        while not beats.exists() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert beats.exists()
+    finally:
+        server.kill()  # a hard kill: nothing in the server gets to stop its child
+    time.sleep(2)
+    size = beats.stat().st_size
+    time.sleep(1.5)
+    assert beats.stat().st_size == size  # the orphaned child kept running for its whole analysis
+
+
+def test_an_out_of_range_timeout_is_refused_at_startup():
+    result = subprocess.run(
+        [sys.executable, "-c", f"import sys; sys.path.insert(0, {str(Path(main.__file__).parent)!r}); import main"],
+        env={**os.environ, "WINNOW_ANALYSIS_TIMEOUT": "inf"}, capture_output=True, text=True)
+    assert result.returncode != 0 and "WINNOW_ANALYSIS_TIMEOUT" in result.stderr  # 'inf' made every analysis a 500
+
+
 def test_health_answers_while_an_analysis_runs(monkeypatch):
-    def slow(fn, *args):
+    def slow(timeout, fn, *args):
         time.sleep(2)
         return fn(*args)
     monkeypatch.setattr(main, "_run_isolated", slow)

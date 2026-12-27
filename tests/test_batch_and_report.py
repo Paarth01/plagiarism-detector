@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import warnings
 from pathlib import Path
@@ -7,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "reports"))
 
 from batch_analysis import run_batch_analysis
-from html_report import generate_html_report, report_for_files, _highlighted_source
+from html_report import generate_html_report, report_for_files, shorten, _highlighted_source
 
 FIXTURES = Path(__file__).parent.parent / "data" / "class_submissions"
 
@@ -63,6 +64,33 @@ def test_html_report_source_budget_is_in_bytes_and_in_similarity_order(tmp_path)
     # a line budget let one-line files embed 6x their size per pair (a 59 MB report), and a
     # first-fit budget gave less similar pairs the source the most similar pair could not have
     assert report.count('class="code-panel"') == 0
+
+
+def test_html_report_source_budget_counts_utf8_bytes(tmp_path):
+    src = "# " + "\U0001F600" * 1000 + "\ndef f(a):\n    return a\n"  # 1,000 characters, 4,000 bytes
+    for name in "ab":
+        (tmp_path / f"{name}.py").write_text(src, encoding="utf-8")
+    result = run_batch_analysis({p.stem: str(p) for p in tmp_path.glob("*.py")})
+    assert generate_html_report(result, max_source_bytes=6_000).count('class="code-panel"') == 0  # counted 2,000 chars
+    assert generate_html_report(result, max_source_bytes=0).count('class="code-panel"') == 0  # was a KeyError
+
+
+def test_long_function_names_are_shortened(tmp_path):
+    name = "n" * 3990
+    for f in "ab":
+        (tmp_path / f"{f}.py").write_text(f"def {name}_{f}():\n    pass\n\ndef other_{f}(x):\n    return x * 2 + 1\n")
+    report = generate_html_report(run_batch_analysis({p.stem: str(p) for p in tmp_path.glob("*.py")}),
+                                  max_source_bytes=0)
+    assert "n" * 64 not in report  # every pair's match table repeated the whole name: 16.8 MB from 196 KB
+    assert shorten("x" * 100 + "_end") != shorten("x" * 100 + "_eNd") and len(shorten("y" * 100)) == 64
+
+
+def test_the_cli_refuses_a_file_that_does_not_parse(tmp_path):
+    (tmp_path / "ok.py").write_text("def add(a, b):\n    return a + b\n")
+    (tmp_path / "broken.py").write_text("def add(a, b:\n    return a + b\n")
+    script = Path(__file__).parent.parent / "scoring" / "batch_analysis.py"
+    result = subprocess.run([sys.executable, str(script), str(tmp_path)], capture_output=True, text=True)
+    assert result.returncode != 0 and "broken.py can't be parsed" in result.stderr  # it printed 0.0% CLEAN
 
 
 def test_html_report_rows_follow_python_line_numbers(tmp_path):

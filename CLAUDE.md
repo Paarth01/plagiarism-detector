@@ -42,7 +42,7 @@ run — nothing is asserted without evidence. Specifically:
 
 See the checklist near the top of `README.md` for the authoritative,
 up-to-date status. As of this file being written: Phases 1–5 are
-complete and tested (84 tests passing), except CodeBERT semantic
+complete and tested (90 tests passing), except CodeBERT semantic
 embeddings, which were designed but never implemented because the
 sandboxed environment this project was built in has no network path to
 huggingface.co. That's the main thing left — see NEXT_STEPS.md.
@@ -56,8 +56,8 @@ pip install -r requirements.txt
 # Run the full test suite (do this before AND after any change)
 python3 -m pytest tests/ -v
 
-# Run the web service locally
-python3 api/main.py
+# Run the web service locally (as a module: see the Dockerfile for why)
+python3 -m uvicorn api.main:app
 # then open http://localhost:8000
 
 # Re-run the real-JPlag benchmark (needs benchmarks/jplag.jar --

@@ -36,7 +36,7 @@ builds toward the layers that catch what the baseline misses.
       dependence edges, Weisfeiler-Lehman graph hashing for
       renaming/reordering-resistant structural fingerprinting
       (`core/pdg.py`, `scoring/pdg_score.py`) — see results below
-- [x] Unit tests — 84 passing (`tests/`), run in CI
+- [x] Unit tests — 90 passing (`tests/`), run in CI
 - [x] Benchmarked against real JPlag v5.1.0 (`benchmarks/run_jplag_benchmark.py`)
 - [ ] CodeBERT semantic embeddings — **blocked in this environment**
       (needs Hugging Face model weights, unreachable from this sandbox's
@@ -155,8 +155,9 @@ here since it can't be validated without the model actually running.
 
 ```bash
 pip install -r requirements.txt
-python3 api/main.py
+python3 -m uvicorn api.main:app
 # open http://localhost:8000, upload 2+ .py files, view the report in-browser
+# (python3 api/main.py works too, but each analysis then re-imports the web stack)
 ```
 
 ## Deploying to Render
@@ -193,24 +194,30 @@ environment variables:
 | `WINNOW_ANALYSIS_TIMEOUT` | 60 | seconds an analysis may run before it is stopped |
 | `WINNOW_MAX_FILES` | 50 | files per request |
 | `WINNOW_MAX_SOURCE_KB` | 200 | size of all files together |
-| `WINNOW_MAX_FUNCTION_NODES` | 2000 | AST nodes in one function (the sample submissions have 7–8 per line, so about 250 lines) |
+| `WINNOW_MAX_FUNCTION_NODES` | 2000 | AST nodes in one function (the sample submissions have about 9 per line, so roughly 220 lines) |
 | `WINNOW_MAX_NODES` | 30000 | AST nodes in all functions together; each function counts as at least 30 |
 
-`benchmarks/api_limits.py` sends the worst uploads found by two adversarial
+`benchmarks/api_limits.py` sends the worst uploads found by adversarial
 reviews of these limits through `/analyze`. At the defaults, on a laptop:
 
 | Upload | Result |
 |---|---|
-| 2 files, 7 random functions each | 200 in 10.9 s |
-| 15 files, one shuffled function each | stopped at 60 s (413) |
-| 50 files, 20 tiny distinct functions each | stopped at 60 s (413) |
+| 2 files, 7 random functions each | 200 in 8.4 s |
+| 15 files, one shuffled function each | 200 in 56.7 s, 3.3 MB report |
+| 50 files, 20 tiny distinct functions each | 200 in 42.7 s, 11.4 MB report |
 | 2 files, 7 slow-to-normalise functions each | stopped at 60 s (413) |
-| 50 files with 1,000-character names | 200 in 7.7 s, 5.6 MB report |
-| 50 one-line files of quote characters | 200 in 7.0 s, 6.4 MB report |
+| 50 files with 1,000-character names | 200 in 3.7 s, 5.4 MB report |
+| 50 one-line files of quote characters | 200 in 3.2 s, 6.4 MB report |
+
+Times vary between runs: in an earlier run the second and third cases also
+hit the time limit. Reports can pass 5 MB because every pair also lists its
+matched functions.
 
 So uploads within every limit can still take longer than the time limit;
-they get a 413 saying so. A smaller instance is slower: lower the limits or
-raise the timeout there. The CLI (`reports/html_report.py`) has no limits.
+they get a 413 saying so. If the analysis process crashes instead, the
+request gets a 500 at once, and the process exits if the server dies. A
+smaller instance is slower: lower the limits or raise the timeout there. The
+CLI (`reports/html_report.py`) has no limits.
 
 Other responses:
 - **400**: a file can't be decoded or parsed. The message names the file,
@@ -223,7 +230,8 @@ Other responses:
 
 A report embeds source code for the most similar pairs first, up to 5 MB of
 rendered source; the remaining pairs list their matched functions only.
-Submission names are cut to 64 characters.
+Submission and function names are shortened to 64 characters, keeping both
+ends.
 
 ## Feature: single-file public-source check
 
@@ -390,6 +398,7 @@ reports/
   html_report.py    # Phase 3: self-contained HTML report with line-level highlighting
 api/
   main.py            # Phase 4: FastAPI service -- upload UI + /analyze endpoint
+  isolated.py        # runs an analysis in a child process with a time limit
 Dockerfile           # Phase 4: containerized deployment
 render.yaml           # Phase 4: Render blueprint config
 benchmarks/
