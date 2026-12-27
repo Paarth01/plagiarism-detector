@@ -3,14 +3,14 @@ Self-contained HTML report generator — single file, no external assets
 except Google Fonts (degrades gracefully to system fonts if offline), so
 it can be opened directly in a browser or emailed to an instructor.
 
-Built against Design.md's "Winnow" design system via design_tokens.py —
+Built against docs/DESIGN.md's "Winnow" design system via design_tokens.py —
 shared with api/main.py's upload page so the whole product reads as one
 system, not a landing page bolted onto a different-looking report.
 
 Sections:
     1. Summary table of every pair, sorted by similarity, verdict badges
     2. Cluster view — plagiarism rings rendered as an actual connected-node
-       graph (the underlying data structure IS a graph, per Design.md's
+       graph (the underlying data structure IS a graph, per docs/DESIGN.md's
        component spec, so it's drawn as one instead of a bullet list)
     3. Per-pair detail — source code side by side with matched functions
        highlighted using the match-amber convention, so a reviewer sees
@@ -76,7 +76,7 @@ def _highlighted_source(path: str, matched_ranges: List[tuple]) -> str:
 def _cluster_graph_svg(members: List[str], similarity_lookup: Dict[frozenset, float]) -> str:
     """
     Render a plagiarism ring as an actual connected-node graph, per
-    Design.md: 'nodes are small surface-2 circles with ink initials,
+    docs/DESIGN.md: 'nodes are small surface-2 circles with ink initials,
     edges are 1px lines in match color when the edge crossed the review
     threshold.' This visualizes the real Union-Find structure rather than
     a generic bullet list.

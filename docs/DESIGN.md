@@ -257,7 +257,7 @@ that way.
   tests passing", "3 of 4 obfuscation attacks solved"): `label-mono`,
   small `verdict-clean` dot prefix, `surface-1` pill background — used
   exclusively for claims that are actually true and actually tested,
-  per this project's own standing rule (see `CLAUDE.md`) against
+  per this project's own standing rule (see `.claude/CLAUDE.md`) against
   overclaiming. If a stat callout can't be traced to a real test or
   benchmark in the repo, it doesn't get to be a stat callout.
 - **Navigation**: sticky, `canvas`-tinted with `backdrop-filter: blur(12px)`
