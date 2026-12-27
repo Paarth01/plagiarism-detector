@@ -19,9 +19,8 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
@@ -49,16 +48,16 @@ class ASTComparisonResult:
     file_similarity: float
 
 
-@lru_cache(maxsize=128)
-def _functions(source: str) -> Tuple[FunctionUnit, ...]:
-    # A batch compares each file with every other one; parse and normalise it once, not N-1 times.
-    return tuple(extract_functions(source))
+def file_functions(path: str) -> List[FunctionUnit]:
+    return extract_functions(Path(path).read_text(encoding="utf-8-sig"))
 
 
-def compare_asts(path_a: str, path_b: str, gst_min_match: int = 5) -> ASTComparisonResult:
-    src_a, src_b = Path(path_a).read_text(encoding="utf-8"), Path(path_b).read_text(encoding="utf-8")
-    funcs_a = _functions(src_a)
-    funcs_b = _functions(src_b)
+def compare_asts(path_a: str, path_b: str, gst_min_match: int = 5,
+                 units: Optional[Dict[str, List[FunctionUnit]]] = None) -> ASTComparisonResult:
+    """units maps a path to its file_functions(), so a batch that compares each
+    file with every other one extracts and normalises it once, not once per pair."""
+    funcs_a = units[path_a] if units else file_functions(path_a)
+    funcs_b = units[path_b] if units else file_functions(path_b)
 
     candidates: List[FunctionMatch] = []
     for fa in funcs_a:

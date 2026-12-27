@@ -3,6 +3,7 @@ Tests for api/main.py: upload handling, limits and error responses. Each test na
 behaviour that was wrong before.
 """
 
+import multiprocessing
 import sys
 import tempfile
 import threading
@@ -154,21 +155,52 @@ def test_too_deeply_nested_code_is_a_client_error(client):
 
 
 def test_unexpected_errors_do_not_leak_details(client, monkeypatch):
-    def broken(paths):
+    def broken(fn, *args):
         raise RuntimeError("secret detail /srv/tmp/abc")
-    monkeypatch.setattr(main, "run_batch_analysis", broken)
+    monkeypatch.setattr(main, "_run_isolated", broken)
     resp = _analyze(client, ("a.py", CODE), ("b.py", CODE))
     assert resp.status_code == 500  # was 422 with the exception text
     assert "secret" not in resp.text
 
 
-def test_health_answers_while_an_analysis_runs(monkeypatch):
-    real = main.run_batch_analysis
+def _tail_use_function(n=320):
+    """About 1,900 AST nodes, but slow to normalise: every assignment is used once, at the end."""
+    body = "".join(f"    a{k} = 0\n" for k in range(n))
+    return f"def f(a):\n{body}    return ({', '.join(f'a{k}' for k in range(n))},)\n"
 
-    def slow(paths):
+
+def test_a_slow_analysis_is_stopped_at_the_timeout(client, monkeypatch):
+    monkeypatch.setattr(main, "ANALYSIS_TIMEOUT", 3)
+    slow = "\n".join(_tail_use_function().replace("def f", f"def f{i}") for i in range(3)).encode()
+    start = time.monotonic()
+    resp = _analyze(client, ("a.py", slow), ("b.py", CODE))
+    assert resp.status_code == 413 and "longer than 3 s" in resp.json()["detail"]
+    assert time.monotonic() - start < 10  # inputs within every limit ran for minutes
+    assert multiprocessing.active_children() == []  # and the child was stopped, not left running
+
+
+def test_long_file_names_are_shortened_in_the_report(client):
+    resp = _analyze(client, ("x" * 300 + "a.py", CODE), ("x" * 300 + "b.py", CODE))
+    assert resp.status_code == 200
+    assert "x" * 65 not in resp.text  # each name appeared about 4 times per pair: 4,000-character names gave 226 MB
+
+
+def test_the_public_check_has_no_node_limits(client, monkeypatch):
+    monkeypatch.setattr(main, "MAX_FUNCTION_NODES", 10)
+    assert client.post("/check-public-source", files={"file": ("a.py", CODE)}).status_code == 200  # was 413
+
+
+def test_a_coding_line_naming_a_non_text_codec_is_a_400(client):
+    resp = _analyze(client, ("ok.py", CODE), ("rot.py", b"# -*- coding: rot13 -*-\n" + CODE))
+    assert resp.status_code == 400  # LookupError: 500
+    assert resp.json()["detail"] == "rot.py can't be decoded; save it as UTF-8."
+
+
+def test_health_answers_while_an_analysis_runs(monkeypatch):
+    def slow(fn, *args):
         time.sleep(2)
-        return real(paths)
-    monkeypatch.setattr(main, "run_batch_analysis", slow)
+        return fn(*args)
+    monkeypatch.setattr(main, "_run_isolated", slow)
     with TestClient(main.app) as client:  # one event loop for both requests
         worker = threading.Thread(target=_analyze, args=(client, ("a.py", CODE), ("b.py", CODE)))
         worker.start()

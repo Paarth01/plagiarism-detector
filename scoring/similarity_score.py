@@ -37,7 +37,7 @@ class ComparisonResult:
 
 
 def compare_files(path_a: str, path_b: str, k: int = 15, w: int = 4) -> ComparisonResult:
-    src_a, src_b = Path(path_a).read_text(encoding="utf-8"), Path(path_b).read_text(encoding="utf-8")
+    src_a, src_b = Path(path_a).read_text(encoding="utf-8-sig"), Path(path_b).read_text(encoding="utf-8-sig")
 
     ts_a = token_string(tokenize_source(src_a))
     ts_b = token_string(tokenize_source(src_b))

@@ -14,10 +14,12 @@ from __future__ import annotations
 import ast
 import importlib.util
 import logging
+import multiprocessing
 import os
 import sys
 import tempfile
 import threading
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Tuple
@@ -30,26 +32,37 @@ sys.path.insert(0, str(ROOT / "core"))
 sys.path.insert(0, str(ROOT / "scoring"))
 sys.path.insert(0, str(ROOT / "reports"))
 
-from batch_analysis import run_batch_analysis  # noqa: E402
-from html_report import generate_html_report    # noqa: E402
+from html_report import report_for_files        # noqa: E402
 from design_tokens import page_shell            # noqa: E402
 from public_source_check import check_public_source  # noqa: E402
 
 app = FastAPI(title="Winnow — Code Similarity Detector", version="2.0.0")
 logger = logging.getLogger("winnow")
+# Uploads are parsed here; an invalid escape like '\d' warns on every parse and would flood the log.
+warnings.filterwarnings("ignore", category=SyntaxWarning)
 
-# What one request may cost. Bytes alone don't bound the analysis: GST runs on every pair of
-# functions across every pair of files, so its time grows with the product of the code in each
-# file pair, and normalising a function grows with the square of its size. So the code inside
-# functions is capped in AST nodes. At the defaults the slowest uploads tried took about 15 s on a laptop
-# (see the README); raise them with these environment variables.
+# What one request may cost; raise these with the environment variables. Analysis time grows
+# with the square of the code uploaded (GST runs on every pair of functions across every pair of
+# files) and some inputs are far slower than others, so the analysis runs in a child process
+# that is stopped after ANALYSIS_TIMEOUT seconds. The other limits refuse what is clearly too
+# big up front, with a message saying which limit, and bound memory.
+ANALYSIS_TIMEOUT = float(os.environ.get("WINNOW_ANALYSIS_TIMEOUT", 60))
 MAX_FILES = int(os.environ.get("WINNOW_MAX_FILES", 50))
 MAX_SOURCE_BYTES = int(os.environ.get("WINNOW_MAX_SOURCE_KB", 200)) * 1024  # all files together
 MAX_FUNCTION_NODES = int(os.environ.get("WINNOW_MAX_FUNCTION_NODES", 2000))  # one function
 MAX_TOTAL_NODES = int(os.environ.get("WINNOW_MAX_NODES", 30000))  # all functions together
 MIN_FUNCTION_CHARGE = 30  # nodes charged per function, so thousands of tiny ones count too
 MAX_BODY_BYTES = MAX_SOURCE_BYTES + 64 * 1024  # room for the multipart headers
-MAX_REPORT_SOURCE_LINES = 20_000  # source lines embedded in a report
+MAX_REPORT_SOURCE_BYTES = 5 * 1024 * 1024  # rendered source embedded in a report
+MAX_ID_CHARS = 64  # a submission's name, shown several times per pair in the report
+
+_spawn = multiprocessing.get_context("spawn")  # a fresh interpreter: fork is unsafe in a threaded server
+
+
+def _run_isolated(fn, *args):
+    """fn(*args) in a child process, stopped after ANALYSIS_TIMEOUT seconds."""
+    with _spawn.Pool(1) as pool:  # leaving the block terminates the child, finished or not
+        return pool.apply_async(fn, args).get(timeout=ANALYSIS_TIMEOUT)
 
 # One analysis and one public check at a time: the GIL gives no throughput past one, memory would
 # add up, and the public check's pauses would otherwise hold threadpool workers.
@@ -84,8 +97,9 @@ async def limit_body_size(request: Request, call_next):
     return await call_next(request)
 
 
-def _read_sources(files: List[UploadFile]) -> List[Tuple[str, str]]:
-    """(filename, source) for each upload, or a 4xx naming what can't be analysed."""
+def _read_sources(files: List[UploadFile], count_nodes: bool = True) -> List[Tuple[str, str]]:
+    """(filename, source) for each upload, or a 4xx naming what can't be analysed. count_nodes
+    applies the AST-node limits, which only the pairwise analysis needs."""
     if len(files) > MAX_FILES:
         raise HTTPException(status_code=413, detail=f"Upload at most {MAX_FILES} files.")
     sources, total_bytes, total_nodes = [], 0, 0
@@ -98,7 +112,7 @@ def _read_sources(files: List[UploadFile]) -> List[Tuple[str, str]]:
             # decode as Python does: a PEP 263 coding line or a BOM, else UTF-8; newlines normalised
             source = importlib.util.decode_source(data)
             tree = ast.parse(source)
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, LookupError):  # LookupError: a coding line naming e.g. rot13
             raise HTTPException(status_code=400, detail=f"{f.filename} can't be decoded; save it as UTF-8.")
         except SyntaxError as e:
             where = f"line {e.lineno}: " if e.lineno else ""
@@ -106,7 +120,7 @@ def _read_sources(files: List[UploadFile]) -> List[Tuple[str, str]]:
         except (ValueError, RecursionError, MemoryError):
             raise HTTPException(status_code=400, detail=f"{f.filename} can't be parsed.")
 
-        for fn in ast.walk(tree):
+        for fn in ast.walk(tree) if count_nodes else ():
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 size = sum(1 for _ in ast.walk(fn))
                 if size > MAX_FUNCTION_NODES:
@@ -367,8 +381,8 @@ async def health():
     return {"status": "ok"}
 
 
-# The handlers are plain `def`, so FastAPI runs them in a worker thread: an analysis, or the
-# public check's pauses between GitHub requests, no longer stalls every other request.
+# The handlers are plain `def`, so FastAPI runs them in a worker thread: waiting for an analysis,
+# or the public check's pauses between GitHub requests, doesn't stall every other request.
 
 @app.post("/analyze", response_class=HTMLResponse)
 def analyze(files: List[UploadFile] = File(...)):
@@ -385,7 +399,7 @@ def analyze(files: List[UploadFile] = File(...)):
         paths = {}
         seen_ids = set()
         for i, (filename, source) in enumerate(sources):
-            stem = Path(filename).stem
+            stem = Path(filename).stem[:MAX_ID_CHARS]
             # de-duplicate identical stems (e.g. two uploads both named "solution.py")
             sid = stem
             counter = 1
@@ -399,9 +413,11 @@ def analyze(files: List[UploadFile] = File(...)):
             paths[sid] = str(dest)
 
         try:
-            batch = run_batch_analysis(paths)
-            html = generate_html_report(batch, title="Code Similarity Report",
-                                        max_source_lines=MAX_REPORT_SOURCE_LINES)
+            html = _run_isolated(report_for_files, paths, "Code Similarity Report", MAX_REPORT_SOURCE_BYTES)
+        except multiprocessing.TimeoutError:
+            raise HTTPException(status_code=413, detail=(
+                f"The analysis took longer than {ANALYSIS_TIMEOUT:g} s, so it was stopped. "
+                "Upload fewer or smaller files, or run the CLI (reports/html_report.py)."))
         except RecursionError:
             raise HTTPException(status_code=400, detail="A file is too deeply nested to analyse.")
         except Exception:
@@ -416,7 +432,7 @@ def check_public_source_endpoint(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Only .py files are supported.")
 
     with _one_at_a_time(_public_check_slot, "public source check"), tempfile.TemporaryDirectory() as tmpdir:
-        ((filename, source),) = _read_sources([file])
+        ((filename, source),) = _read_sources([file], count_nodes=False)  # this check is linear
         # never the client's filename: it can hold ../ or an absolute path
         dest = Path(tmpdir) / "upload.py"
         dest.write_text(source, encoding="utf-8")

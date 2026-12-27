@@ -33,7 +33,7 @@ class PublicSourceCheckResult:
 
 
 def check_public_source(file_path: str, max_fragments: int = 5) -> PublicSourceCheckResult:
-    source = Path(file_path).read_text(encoding="utf-8")
+    source = Path(file_path).read_text(encoding="utf-8-sig")
 
     if not is_configured():
         return PublicSourceCheckResult(configured=False, fragments_checked=[], search_results=[], total_matches=0)

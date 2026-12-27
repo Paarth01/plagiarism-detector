@@ -92,7 +92,11 @@ def search_fragment(fragment_text: str, language: str = "python", max_results: i
     except urllib.error.HTTPError as e:
         if e.code == 403:
             return FragmentSearchResult(fragment_text, [], error="Rate limited by GitHub (10 req/min for code search) -- try again shortly")
-        logger.warning("GitHub code search returned %s: %s", e.code, e.read()[:200])
+        try:
+            detail = e.read(200)
+        except Exception:  # the error body can fail to arrive too
+            detail = b""
+        logger.warning("GitHub code search returned %s: %s", e.code, detail)
         if e.code == 401:
             return FragmentSearchResult(fragment_text, [], error="GitHub rejected the server's token")
         return FragmentSearchResult(fragment_text, [], error=f"GitHub returned an error (HTTP {e.code})")
@@ -121,8 +125,10 @@ def search_fragments(fragments: List[str], language: str = "python", pause_secon
         # concurrent checks share one token and one 10/min budget.
         with _pace_lock:
             time.sleep(max(0.0, _last_call + pause_seconds - time.monotonic()))
-            results.append(search_fragment(fragment, language))
-            _last_call = time.monotonic()
+            try:
+                results.append(search_fragment(fragment, language))
+            finally:
+                _last_call = time.monotonic()
     return results
 
 

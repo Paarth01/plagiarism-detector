@@ -101,6 +101,23 @@ def test_github_failures_are_reported_without_their_details(monkeypatch):
     assert result.matches == []
 
 
+def test_an_error_body_that_fails_to_arrive_is_still_an_error_result(monkeypatch):
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    class Truncated(urllib.error.HTTPError):
+        def read(self, *args):
+            raise http.client.IncompleteRead(b"")
+
+    def fails(*args, **kwargs):
+        raise Truncated("https://api.github.com", 422, "Unprocessable", {}, None)
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token-for-testing")
+    monkeypatch.setattr(urllib.request, "urlopen", fails)
+    result = search_fragment("some fragment text")  # raised, and the whole check became a 500
+    assert result.error == "GitHub returned an error (HTTP 422)"
+
+
 def test_searches_are_paced_across_concurrent_checks(monkeypatch):
     import threading
     import time

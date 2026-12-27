@@ -36,7 +36,7 @@ builds toward the layers that catch what the baseline misses.
       dependence edges, Weisfeiler-Lehman graph hashing for
       renaming/reordering-resistant structural fingerprinting
       (`core/pdg.py`, `scoring/pdg_score.py`) — see results below
-- [x] Unit tests — 73 passing (`tests/`), run in CI
+- [x] Unit tests — 84 passing (`tests/`), run in CI
 - [x] Benchmarked against real JPlag v5.1.0 (`benchmarks/run_jplag_benchmark.py`)
 - [ ] CodeBERT semantic embeddings — **blocked in this environment**
       (needs Hugging Face model weights, unreachable from this sandbox's
@@ -181,35 +181,49 @@ while it spins back up. This is expected behavior, not a bug in the app.
 ## Web app limits
 
 `/analyze` compares every pair of files, and every pair of functions across
-them, so a request's cost grows with the square of the code uploaded. Each
-request is bounded, by the AST nodes inside functions as well as by size,
-because a few kilobytes of code can hold thousands of tiny functions or one
-very long one. The limits can be changed with environment variables:
+them, so a request's cost grows with the square of the code uploaded, and
+some code is far slower than its size suggests (functions that are slow to
+normalise, many near-identical functions). So the analysis runs in a child
+process that is stopped after a time limit, and uploads that are clearly
+too big are refused before it starts. The limits can be changed with
+environment variables:
 
 | Variable | Default | What it limits |
 |---|---|---|
+| `WINNOW_ANALYSIS_TIMEOUT` | 60 | seconds an analysis may run before it is stopped |
 | `WINNOW_MAX_FILES` | 50 | files per request |
 | `WINNOW_MAX_SOURCE_KB` | 200 | size of all files together |
 | `WINNOW_MAX_FUNCTION_NODES` | 2000 | AST nodes in one function (the sample submissions have 7–8 per line, so about 250 lines) |
 | `WINNOW_MAX_NODES` | 30000 | AST nodes in all functions together; each function counts as at least 30 |
 
-At the defaults, the slowest uploads built for testing (2 to 50 files of
-random code, long chains of dead assignments, hundreds of tiny functions)
-took 1–15 s and peaked at 115 MB on a laptop. A smaller instance is slower;
-lower `WINNOW_MAX_NODES` there. The CLI (`reports/html_report.py`) has no
-limits.
+`benchmarks/api_limits.py` sends the worst uploads found by two adversarial
+reviews of these limits through `/analyze`. At the defaults, on a laptop:
+
+| Upload | Result |
+|---|---|
+| 2 files, 7 random functions each | 200 in 10.9 s |
+| 15 files, one shuffled function each | stopped at 60 s (413) |
+| 50 files, 20 tiny distinct functions each | stopped at 60 s (413) |
+| 2 files, 7 slow-to-normalise functions each | stopped at 60 s (413) |
+| 50 files with 1,000-character names | 200 in 7.7 s, 5.6 MB report |
+| 50 one-line files of quote characters | 200 in 7.0 s, 6.4 MB report |
+
+So uploads within every limit can still take longer than the time limit;
+they get a 413 saying so. A smaller instance is slower: lower the limits or
+raise the timeout there. The CLI (`reports/html_report.py`) has no limits.
 
 Other responses:
-- **400** — a file can't be decoded or parsed; the message names the file
-  and line. Files are decoded the way Python does (a coding declaration or
-  BOM, else UTF-8).
-- **411** — the request has no `Content-Length`, or is chunked.
-- **413** — a limit above was exceeded; the message says which.
-- **503** (with `Retry-After: 30`) — another analysis, or another public
+- **400**: a file can't be decoded or parsed. The message names the file,
+  and the line for a syntax error. Files are decoded the way Python does
+  (a coding declaration or BOM, else UTF-8).
+- **411**: the request has no `Content-Length`, or is chunked.
+- **413**: a limit above was exceeded; the message says which.
+- **503** (with `Retry-After: 30`): another analysis, or another public
   source check, is running. One of each runs at a time.
 
-A report embeds source code for the most similar pairs first, up to 20,000
-lines in total; the remaining pairs list their matched functions only.
+A report embeds source code for the most similar pairs first, up to 5 MB of
+rendered source; the remaining pairs list their matched functions only.
+Submission names are cut to 64 characters.
 
 ## Feature: single-file public-source check
 
@@ -380,6 +394,7 @@ Dockerfile           # Phase 4: containerized deployment
 render.yaml           # Phase 4: Render blueprint config
 benchmarks/
   run_jplag_benchmark.py  # runs real JPlag as a subprocess, compares to ours
+  api_limits.py           # worst-case uploads against the web app's limits
 tests/
   test_core.py       # tokenizer/fingerprint/GST/union-find tests
   test_ast.py          # AST extraction + comparison tests

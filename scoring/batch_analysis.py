@@ -21,7 +21,7 @@ from typing import Dict, List, Tuple
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
 from union_find import UnionFind          # noqa: E402
-from ast_score import compare_asts, ASTComparisonResult  # noqa: E402
+from ast_score import compare_asts, file_functions, ASTComparisonResult  # noqa: E402
 
 REVIEW_THRESHOLD = 0.40
 BLATANT_THRESHOLD = 0.80
@@ -50,11 +50,12 @@ def run_batch_analysis(submission_paths: Dict[str, str]) -> BatchResult:
     """
     ids = sorted(submission_paths.keys())
     pairwise: List[ASTComparisonResult] = []
+    units = {p: file_functions(p) for p in submission_paths.values()}  # once per file, not per pair
 
     for i in range(len(ids)):
         for j in range(i + 1, len(ids)):
             id_a, id_b = ids[i], ids[j]
-            result = compare_asts(submission_paths[id_a], submission_paths[id_b])
+            result = compare_asts(submission_paths[id_a], submission_paths[id_b], units=units)
             pairwise.append(result)
 
     pairwise.sort(key=lambda r: r.file_similarity, reverse=True)

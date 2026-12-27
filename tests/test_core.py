@@ -1,10 +1,10 @@
 import random
+import threading
 import sys
 import time
 import tracemalloc
 from pathlib import Path
 
-import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
@@ -119,8 +119,17 @@ def test_gst_memory_stays_linear():
 
 
 def test_gst_rejects_a_min_match_length_below_one():
-    with pytest.raises(ValueError):
-        greedy_string_tiling("abc", "abc", min_match_length=0)  # tiled empty matches forever
+    outcome = []
+
+    def run():  # on a thread, so the old endless loop fails this test instead of hanging the run
+        try:
+            greedy_string_tiling("abc", "abc", min_match_length=0)
+        except ValueError:
+            outcome.append("ValueError")
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(5)
+    assert outcome == ["ValueError"]  # it tiled empty matches forever
 
 
 def test_union_find_clusters_transitively():

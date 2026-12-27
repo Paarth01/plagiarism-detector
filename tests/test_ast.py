@@ -48,6 +48,33 @@ def test_compare_asts_matches_functions_regardless_of_order():
     assert all(m.match_type == "EXACT_STRUCTURAL" for m in result.matches)
 
 
+def test_a_long_flat_copy_chain_falls_back_to_the_raw_function():
+    body = "".join(f"    x{k} = x{k - 1} + 1\n" for k in range(1, 260))
+    funcs = extract_functions(f"def f(x0):\n{body}    return x259\n")
+    # copy propagation folds the chain into one 260-deep expression: RecursionError, which the
+    # API reported as 'too deeply nested' for a function with one level of indentation
+    assert len(funcs) == 1 and funcs[0].structural_seq
+
+
+def test_a_batch_extracts_each_file_once(tmp_path, monkeypatch):
+    import ast_score
+    from batch_analysis import run_batch_analysis
+    calls = []
+    real = ast_score.extract_functions
+    monkeypatch.setattr(ast_score, "extract_functions", lambda src: calls.append(src) or real(src))
+    for name in "abcde":
+        (tmp_path / f"{name}.py").write_text(f"def {name}():\n    return 1\n")
+    run_batch_analysis({p.stem: str(p) for p in tmp_path.glob("*.py")})
+    assert len(calls) == 5  # was twice per pair: 20, and normalising dominates the cost
+
+
+def test_a_bom_does_not_make_a_file_unparseable(tmp_path):
+    src = "def add(a, b):\n    total = a + b\n    return total\n"
+    (tmp_path / "a.py").write_text(src, encoding="utf-8")
+    (tmp_path / "b.py").write_text(src, encoding="utf-8-sig")  # Notepad's "UTF-8 with BOM"
+    assert compare_asts(str(tmp_path / "a.py"), str(tmp_path / "b.py")).file_similarity == 1.0  # was 0.0
+
+
 def test_unmatched_functions_reduce_file_score():
     src_a = "def a():\n    return 1\n"
     src_b = "def a():\n    return 1\n\ndef unrelated():\n    x = compute_something_long_and_different()\n    return x\n"

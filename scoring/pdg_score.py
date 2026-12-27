@@ -47,7 +47,7 @@ class PDGComparisonResult:
 
 
 def compare_pdgs(path_a: str, path_b: str) -> PDGComparisonResult:
-    src_a, src_b = Path(path_a).read_text(encoding="utf-8"), Path(path_b).read_text(encoding="utf-8")
+    src_a, src_b = Path(path_a).read_text(encoding="utf-8-sig"), Path(path_b).read_text(encoding="utf-8-sig")
     funcs_a = extract_functions(src_a)
     funcs_b = extract_functions(src_b)
 

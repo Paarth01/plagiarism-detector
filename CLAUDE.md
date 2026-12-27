@@ -42,7 +42,7 @@ run — nothing is asserted without evidence. Specifically:
 
 See the checklist near the top of `README.md` for the authoritative,
 up-to-date status. As of this file being written: Phases 1–5 are
-complete and tested (27/27 tests passing), except CodeBERT semantic
+complete and tested (84 tests passing), except CodeBERT semantic
 embeddings, which were designed but never implemented because the
 sandboxed environment this project was built in has no network path to
 huggingface.co. That's the main thing left — see NEXT_STEPS.md.

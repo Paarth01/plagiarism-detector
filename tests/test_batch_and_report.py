@@ -1,4 +1,5 @@
 import sys
+import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
@@ -6,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "reports"))
 
 from batch_analysis import run_batch_analysis
-from html_report import generate_html_report
+from html_report import generate_html_report, report_for_files, _highlighted_source
 
 FIXTURES = Path(__file__).parent.parent / "data" / "class_submissions"
 
@@ -44,11 +45,41 @@ def test_html_report_source_budget_keeps_the_most_similar_pairs():
     paths = {p.stem: str(p) for p in FIXTURES.glob("*.py")}
     result = run_batch_analysis(paths)
     top = result.pairwise[0]
-    budget = sum(len(Path(p).read_text(encoding="utf-8").splitlines()) for p in (top.file_a, top.file_b))
-    report = generate_html_report(result, max_source_lines=budget)
+    budget = len(_highlighted_source(top.file_a, [])) + len(_highlighted_source(top.file_b, []))
+    report = generate_html_report(result, max_source_bytes=budget)
     assert report.count('class="code-panel"') == 2  # every pair embedded both full sources
     assert report.count("Source omitted") == len(result.pairwise) - 1
     assert report.count("pair-detail") == len(result.pairwise)
+
+
+def test_html_report_source_budget_is_in_bytes_and_in_similarity_order(tmp_path):
+    func = "def two_sum(nums, target):\n    seen = {}\n    for i, n in enumerate(nums):\n        seen[n] = i\n    return seen\n"
+    long_line = "# " + '"' * 2000 + "\n"  # one line, but 12 KB once escaped
+    (tmp_path / "a.py").write_text(func + long_line)
+    (tmp_path / "b.py").write_text(func + long_line)
+    (tmp_path / "c.py").write_text("def mean(xs):\n    return sum(xs) / len(xs)\n")
+    result = run_batch_analysis({p.stem: str(p) for p in tmp_path.glob("*.py")})
+    report = generate_html_report(result, max_source_bytes=15_000)
+    # a line budget let one-line files embed 6x their size per pair (a 59 MB report), and a
+    # first-fit budget gave less similar pairs the source the most similar pair could not have
+    assert report.count('class="code-panel"') == 0
+
+
+def test_html_report_rows_follow_python_line_numbers(tmp_path):
+    src = "# copied\u2028from the web\ndef f(x):\n    return x\n"  # U+2028 is not a line break in Python
+    (tmp_path / "a.py").write_text(src, encoding="utf-8")
+    assert _highlighted_source(str(tmp_path / "a.py"), [(2, 3)]).count("line matched") == 2
+    rows = _highlighted_source(str(tmp_path / "a.py"), [(2, 3)]).split("\n")
+    assert "def f(x):" in rows[1]  # splitlines() split the comment, so row 2 was its second half
+
+
+def test_reports_do_not_echo_syntax_warnings(tmp_path):
+    (tmp_path / "a.py").write_text("def f(s):\n    return s.split('\\d')\n")
+    (tmp_path / "b.py").write_text("def g(s):\n    return s.split('\\d')\n")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        report_for_files({p.stem: str(p) for p in tmp_path.glob("*.py")})
+    assert not [w for w in caught if issubclass(w.category, SyntaxWarning)]  # one per invalid escape, per parse
 
 
 def test_html_report_highlights_matched_lines_only_for_matched_pairs():

@@ -22,6 +22,7 @@ from __future__ import annotations
 import html
 import math
 import sys
+import warnings
 from itertools import combinations
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -29,7 +30,7 @@ from typing import Dict, List, Tuple
 sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
-from batch_analysis import BatchResult, _verdict, _id_from_path, REVIEW_THRESHOLD  # noqa: E402
+from batch_analysis import BatchResult, _verdict, _id_from_path, REVIEW_THRESHOLD, run_batch_analysis  # noqa: E402
 from design_tokens import page_shell                                                # noqa: E402
 
 VERDICT_CLASS = {"BLATANT": "blatant", "NEEDS_REVIEW": "review", "CLEAN": "clean"}
@@ -39,8 +40,15 @@ def _badge(verdict: str) -> str:
     return f'<span class="verdict-badge {VERDICT_CLASS[verdict]}">{verdict.replace("_", " ")}</span>'
 
 
+def _source_lines(path: str) -> List[str]:
+    # Split only where Python's tokenizer does (read_text has already turned \r\n and \r into
+    # \n), so row numbers match the AST's: str.splitlines() also splits on \f, \x85, U+2028...
+    text = Path(path).read_text(encoding="utf-8-sig")
+    return text.removesuffix("\n").split("\n") if text else []
+
+
 def _highlighted_source(path: str, matched_ranges: List[tuple]) -> str:
-    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    lines = _source_lines(path)
     matched_lines = set()
     for start, end in matched_ranges:
         matched_lines.update(range(start, end + 1))
@@ -159,10 +167,11 @@ def _pair_section(result, id_a: str, id_b: str, index: int, with_source: bool = 
 
 
 def generate_html_report(batch: BatchResult, title: str = "Winnow Report",
-                         max_source_lines: int | None = None) -> str:
-    """max_source_lines caps the source lines embedded across all pair sections
-    (each pair shows both files in full). Pairs come most similar first, so
-    those keep their source; None embeds every pair's."""
+                         max_source_bytes: int | None = None) -> str:
+    """max_source_bytes caps the rendered source embedded across all pair
+    sections (each pair shows both files in full, so a file appears once per
+    pair it is in). Pairs come most similar first and keep their source until
+    one doesn't fit; None embeds every pair's."""
     similarity_lookup: Dict[frozenset, float] = {}
     for r in batch.pairwise:
         id_a = _id_from_path(r.file_a, batch.paths)
@@ -192,14 +201,14 @@ def generate_html_report(batch: BatchResult, title: str = "Winnow Report",
     else:
         cluster_html = '<p style="color:var(--body);">No clusters formed — no pair crossed the review threshold.</p>'
 
-    line_counts = {p: len(Path(p).read_text(encoding="utf-8").splitlines()) for p in batch.paths.values()}
-    budget = max_source_lines
+    rendered = {p: len(_highlighted_source(p, [])) for p in batch.paths.values()} if max_source_bytes else {}
+    budget = max_source_bytes
     sections = []
     for i, r in enumerate(batch.pairwise):
-        lines = line_counts[r.file_a] + line_counts[r.file_b]
-        with_source = budget is None or lines <= budget
-        if with_source and budget is not None:
-            budget -= lines
+        with_source = budget is None or rendered[r.file_a] + rendered[r.file_b] <= budget
+        if budget is not None:
+            # once a pair misses out, so do all less similar ones
+            budget = budget - rendered[r.file_a] - rendered[r.file_b] if with_source else 0
         sections.append(_pair_section(r, _id_from_path(r.file_a, batch.paths),
                                       _id_from_path(r.file_b, batch.paths), i, with_source))
     pair_sections = "\n".join(sections)
@@ -241,9 +250,18 @@ def generate_html_report(batch: BatchResult, title: str = "Winnow Report",
     return page_shell(title, body)
 
 
+def report_for_files(paths: Dict[str, str], title: str = "Winnow Report",
+                     max_source_bytes: int | None = None) -> str:
+    """Analyse {submission_id: path} and render the report. api/main.py runs
+    this in a child process it can stop."""
+    with warnings.catch_warnings():
+        # an invalid escape like '\d' warns on every parse; uploads would flood the log
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return generate_html_report(run_batch_analysis(paths), title, max_source_bytes)
+
+
 if __name__ == "__main__":
     import argparse
-    from batch_analysis import run_batch_analysis
     import glob
 
     parser = argparse.ArgumentParser(description="Generate an HTML plagiarism report for a directory of submissions.")

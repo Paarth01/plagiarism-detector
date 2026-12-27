@@ -60,7 +60,11 @@ def extract_functions(source: str) -> List[FunctionUnit]:
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             end_line = getattr(node, "end_lineno", node.lineno)
-            normalized_node = normalize(node)
+            try:
+                normalized_node = normalize(node)  # each pass copies, so node is untouched on failure
+            except RecursionError:
+                # e.g. copy propagation folding a long x1 = x0 + 1 chain into one deep expression
+                normalized_node = node
             unit = FunctionUnit(name=node.name, lineno=node.lineno, end_lineno=end_line, node=node)
             unit.structural_seq = serialize_structure(normalized_node)
             unit.structural_hash = _hash_string(unit.structural_seq)
