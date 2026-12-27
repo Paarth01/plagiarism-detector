@@ -54,7 +54,7 @@ class StyleReport:
 
 
 def score_file(path: str) -> StyleReport:
-    source = Path(path).read_text()
+    source = Path(path).read_text(encoding="utf-8")
     features = extract_style_features(source)
 
     signals = {}

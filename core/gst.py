@@ -34,35 +34,26 @@ class Tile:
     length: int
 
 
-def _longest_match(a: str, b: str, covered_a: List[bool], covered_b: List[bool],
-                    min_length: int, max_length: int | None = None) -> Tile | None:
-    """Find the longest run common to a and b that touches no covered position.
-    Ties go to the smallest i, then the smallest j: the order of the plain
-    O(n*m*L) scan this replaces, so the tiles are the same.
+def _longest_match(a: str, b: str, min_length: int, max_length: int) -> Tile | None:
+    """The longest substring common to a and b, at most max_length long. Ties
+    go to the smallest i, then the smallest j: the order of the plain
+    O(n*m*L) scan this replaces, so the tiles are the same. a and b have their
+    covered positions masked (see greedy_string_tiling).
 
-    Covered positions are masked with characters that match nothing, which
-    makes this a longest-common-substring search: a binary search on the
-    length, each probe a dict of b's substrings of that length (O(n+m) slices
-    per probe, done in C). max_length caps the search when the caller knows
-    no longer run can exist."""
-    used = set(a) | set(b)
-    unused = (chr(c) for c in range(0x10FFFF, -1, -1) if chr(c) not in used)
-    gap_a, gap_b = next(unused), next(unused)
-    masked_a = "".join(gap_a if c else ch for ch, c in zip(a, covered_a))
-    masked_b = "".join(gap_b if c else ch for ch, c in zip(b, covered_b))
-
+    A binary search on the length; each probe hashes b's substrings of that
+    length (O(n+m) slices done in C). Only the hashes are kept, so memory stays
+    O(m); a hash hit is confirmed with find(), which also gives the smallest j."""
     def first_match(length: int) -> Tuple[int, int] | None:
-        starts = {}
-        for j in range(len(masked_b) - length + 1):
-            starts.setdefault(masked_b[j:j + length], j)
-        for i in range(len(masked_a) - length + 1):
-            j = starts.get(masked_a[i:i + length])
-            if j is not None:
-                return i, j
+        seen = {hash(b[j:j + length]) for j in range(len(b) - length + 1)}
+        for i in range(len(a) - length + 1):
+            s = a[i:i + length]
+            if hash(s) in seen:
+                j = b.find(s)
+                if j >= 0:
+                    return i, j
         return None
 
-    lo = 0
-    hi = min(len(a), len(b)) if max_length is None else max_length
+    lo, hi = 0, max_length
     while lo < hi:
         mid = (lo + hi + 1) // 2
         if first_match(mid):
@@ -72,8 +63,6 @@ def _longest_match(a: str, b: str, covered_a: List[bool], covered_b: List[bool],
 
     if lo < min_length:
         return None
-    if lo == 0:
-        return Tile(0, 0, 0)
     i, j = first_match(lo)
     return Tile(i, j, lo)
 
@@ -83,22 +72,27 @@ def greedy_string_tiling(a: str, b: str, min_match_length: int = 3) -> Tuple[Lis
     Returns (tiles, similarity_score) where similarity_score is a Dice
     coefficient in [0, 1], matching JPlag's convention.
     """
+    if min_match_length < 1:
+        raise ValueError("min_match_length must be at least 1")  # 0 would tile empty matches forever
     if not a or not b:
         return [], 0.0
 
-    covered_a = [False] * len(a)
-    covered_b = [False] * len(b)
+    # Covered positions are masked with two characters found in neither string,
+    # so they match nothing: the next tile is a plain longest common substring.
+    used = set(a) | set(b)
+    unused = (chr(c) for c in range(0x10FFFF, -1, -1) if chr(c) not in used)
+    gap_a, gap_b = next(unused), next(unused)
+    masked_a, masked_b = list(a), list(b)
     tiles: List[Tile] = []
     longest = min(len(a), len(b))
 
     while True:
         # covering positions never lengthens a run, so each tile is at most as long as the last
-        tile = _longest_match(a, b, covered_a, covered_b, min_match_length, longest)
+        tile = _longest_match("".join(masked_a), "".join(masked_b), min_match_length, longest)
         if tile is None:
             break
-        for k in range(tile.length):
-            covered_a[tile.start_a + k] = True
-            covered_b[tile.start_b + k] = True
+        masked_a[tile.start_a:tile.start_a + tile.length] = gap_a * tile.length
+        masked_b[tile.start_b:tile.start_b + tile.length] = gap_b * tile.length
         tiles.append(tile)
         longest = tile.length
 

@@ -2,4 +2,6 @@ pytest>=8.0.0
 fastapi>=0.110.0
 uvicorn[standard]>=0.29.0
 python-multipart>=0.0.9
+# FastAPI's TestClient: current Starlette uses httpx2, older releases httpx
+httpx>=0.27
 httpx2>=2.0

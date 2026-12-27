@@ -88,6 +88,42 @@ def test_is_configured_reflects_env_var():
             os.environ["GITHUB_TOKEN"] = old_token
 
 
+def test_github_failures_are_reported_without_their_details(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def unreachable(*args, **kwargs):
+        raise urllib.error.URLError("proxy internal-host.example:3128 refused")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token-for-testing")
+    monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+    result = search_fragment("some fragment text")
+    assert result.error == "Couldn't reach GitHub"  # was 'Request failed: <urlopen error ...>'
+    assert result.matches == []
+
+
+def test_searches_are_paced_across_concurrent_checks(monkeypatch):
+    import threading
+    import time
+    import github_search
+
+    calls = []
+
+    def record(text, language):
+        calls.append(time.monotonic())
+        return github_search.FragmentSearchResult(text, [])
+    monkeypatch.setattr(github_search, "search_fragment", record)
+    monkeypatch.setattr(github_search, "_last_call", float("-inf"))
+    threads = [threading.Thread(target=github_search.search_fragments, args=(["a", "b"],),
+                                kwargs={"pause_seconds": 0.3}) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    times = sorted(calls)
+    assert len(times) == 4
+    assert min(b - a for a, b in zip(times, times[1:])) >= 0.29  # each check paced only itself
+
+
 def test_check_public_source_degrades_honestly_without_token():
     old_token = os.environ.pop("GITHUB_TOKEN", None)
     try:

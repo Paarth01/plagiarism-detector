@@ -12,10 +12,13 @@ Routes:
 from __future__ import annotations
 
 import ast
+import importlib.util
 import logging
 import os
 import sys
 import tempfile
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Tuple
 
@@ -35,46 +38,86 @@ from public_source_check import check_public_source  # noqa: E402
 app = FastAPI(title="Winnow — Code Similarity Detector", version="2.0.0")
 logger = logging.getLogger("winnow")
 
-# Analysis cost grows with the square of the number of files and of their size, so each request
-# is bounded. The defaults suit a small instance; raise them with these environment variables.
+# What one request may cost. Bytes alone don't bound the analysis: GST runs on every pair of
+# functions across every pair of files, so its time grows with the product of the code in each
+# file pair, and normalising a function grows with the square of its size. So the code inside
+# functions is capped in AST nodes. At the defaults the slowest uploads tried took about 15 s on a laptop
+# (see the README); raise them with these environment variables.
 MAX_FILES = int(os.environ.get("WINNOW_MAX_FILES", 50))
-MAX_SOURCE_BYTES = int(os.environ.get("WINNOW_MAX_SOURCE_KB", 100)) * 1024  # all files in a request
+MAX_SOURCE_BYTES = int(os.environ.get("WINNOW_MAX_SOURCE_KB", 200)) * 1024  # all files together
+MAX_FUNCTION_NODES = int(os.environ.get("WINNOW_MAX_FUNCTION_NODES", 2000))  # one function
+MAX_TOTAL_NODES = int(os.environ.get("WINNOW_MAX_NODES", 30000))  # all functions together
+MIN_FUNCTION_CHARGE = 30  # nodes charged per function, so thousands of tiny ones count too
 MAX_BODY_BYTES = MAX_SOURCE_BYTES + 64 * 1024  # room for the multipart headers
+MAX_REPORT_SOURCE_LINES = 20_000  # source lines embedded in a report
+
+# One analysis and one public check at a time: the GIL gives no throughput past one, memory would
+# add up, and the public check's pauses would otherwise hold threadpool workers.
+_analysis_slot = threading.BoundedSemaphore(1)
+_public_check_slot = threading.BoundedSemaphore(1)
+
+
+@contextmanager
+def _one_at_a_time(slot: threading.BoundedSemaphore, what: str):
+    if not slot.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail=f"Another {what} is running; try again shortly.",
+                            headers={"Retry-After": "30"})
+    try:
+        yield
+    finally:
+        slot.release()
 
 
 @app.middleware("http")
 async def limit_body_size(request: Request, call_next):
     # The multipart body is read in full before a handler runs, so an oversized upload is refused
-    # from its Content-Length (the server stops reading at that length).
+    # from its Content-Length, which the server stops reading at. With Transfer-Encoding present
+    # the body is framed by that instead, so such requests are refused too.
     if request.method == "POST":
         length = request.headers.get("content-length", "")
-        if not length.isdigit():
-            return JSONResponse({"detail": "Content-Length is required."}, status_code=411)
-        if int(length) > MAX_BODY_BYTES:
+        if "transfer-encoding" in request.headers or not (length.isascii() and length.isdigit()):
+            return JSONResponse({"detail": "Send the upload with a Content-Length, not chunked."},
+                                status_code=411)
+        if len(length) > 12 or int(length) > MAX_BODY_BYTES:
             return JSONResponse({"detail": f"Uploads are limited to {MAX_SOURCE_BYTES // 1024} KB."},
                                 status_code=413)
     return await call_next(request)
 
 
 def _read_sources(files: List[UploadFile]) -> List[Tuple[str, str]]:
-    """(filename, source) for each upload, or a 4xx naming the file that can't be analysed."""
+    """(filename, source) for each upload, or a 4xx naming what can't be analysed."""
     if len(files) > MAX_FILES:
         raise HTTPException(status_code=413, detail=f"Upload at most {MAX_FILES} files.")
-    sources, total = [], 0
+    sources, total_bytes, total_nodes = [], 0, 0
     for f in files:
-        data = f.file.read(MAX_SOURCE_BYTES + 1 - total)
-        total += len(data)
-        if total > MAX_SOURCE_BYTES:
+        data = f.file.read(MAX_SOURCE_BYTES + 1 - total_bytes)
+        total_bytes += len(data)
+        if total_bytes > MAX_SOURCE_BYTES:
             raise HTTPException(status_code=413, detail=f"Uploads are limited to {MAX_SOURCE_BYTES // 1024} KB.")
         try:
-            source = data.decode("utf-8-sig")  # tolerate a BOM (Notepad's "UTF-8 with BOM")
-            ast.parse(source)
+            # decode as Python does: a PEP 263 coding line or a BOM, else UTF-8; newlines normalised
+            source = importlib.util.decode_source(data)
+            tree = ast.parse(source)
         except UnicodeDecodeError:
-            raise HTTPException(status_code=400, detail=f"{f.filename} is not UTF-8 text.")
+            raise HTTPException(status_code=400, detail=f"{f.filename} can't be decoded; save it as UTF-8.")
         except SyntaxError as e:
-            raise HTTPException(status_code=400, detail=f"{f.filename} can't be parsed (line {e.lineno}: {e.msg}).")
+            where = f"line {e.lineno}: " if e.lineno else ""
+            raise HTTPException(status_code=400, detail=f"{f.filename} can't be parsed ({where}{e.msg}).")
         except (ValueError, RecursionError, MemoryError):
             raise HTTPException(status_code=400, detail=f"{f.filename} can't be parsed.")
+
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                size = sum(1 for _ in ast.walk(fn))
+                if size > MAX_FUNCTION_NODES:
+                    raise HTTPException(status_code=413, detail=(
+                        f"{f.filename}: {fn.name}() is too large to analyse ({size} AST nodes; "
+                        f"the limit is {MAX_FUNCTION_NODES})."))
+                total_nodes += max(size, MIN_FUNCTION_CHARGE)
+        if total_nodes > MAX_TOTAL_NODES:
+            raise HTTPException(status_code=413, detail=(
+                f"Too much code to analyse at once (over {MAX_TOTAL_NODES} AST nodes in functions). "
+                "Upload fewer or smaller files."))
         sources.append((f.filename, source))
     return sources
 
@@ -214,7 +257,13 @@ UPLOAD_BODY = """
   let files = [];
 
   function renderFiles() {
-    fileList.innerHTML = files.map(f => `<li style="padding:4px 0; color:var(--body); font-family:var(--font-mono); font-size:12px;">${f.name}</li>`).join('');
+    // file names as text: a name like <img onerror=...>.py must not become markup
+    fileList.replaceChildren(...files.map(f => {
+      const li = document.createElement('li');
+      li.style.cssText = 'padding:4px 0; color:var(--body); font-family:var(--font-mono); font-size:12px;';
+      li.textContent = f.name;
+      return li;
+    }));
     submitBtn.disabled = files.length < 2;
   }
 
@@ -330,8 +379,8 @@ def analyze(files: List[UploadFile] = File(...)):
     if non_py:
         raise HTTPException(status_code=400, detail=f"Only .py files are supported: {non_py}")
 
-    sources = _read_sources(files)
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with _one_at_a_time(_analysis_slot, "analysis"), tempfile.TemporaryDirectory() as tmpdir:
+        sources = _read_sources(files)
         tmp = Path(tmpdir)
         paths = {}
         seen_ids = set()
@@ -351,7 +400,8 @@ def analyze(files: List[UploadFile] = File(...)):
 
         try:
             batch = run_batch_analysis(paths)
-            html = generate_html_report(batch, title="Code Similarity Report")
+            html = generate_html_report(batch, title="Code Similarity Report",
+                                        max_source_lines=MAX_REPORT_SOURCE_LINES)
         except RecursionError:
             raise HTTPException(status_code=400, detail="A file is too deeply nested to analyse.")
         except Exception:
@@ -365,8 +415,8 @@ def check_public_source_endpoint(file: UploadFile = File(...)):
     if not file.filename.endswith(".py"):
         raise HTTPException(status_code=400, detail="Only .py files are supported.")
 
-    ((filename, source),) = _read_sources([file])
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with _one_at_a_time(_public_check_slot, "public source check"), tempfile.TemporaryDirectory() as tmpdir:
+        ((filename, source),) = _read_sources([file])
         # never the client's filename: it can hold ../ or an absolute path
         dest = Path(tmpdir) / "upload.py"
         dest.write_text(source, encoding="utf-8")

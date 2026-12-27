@@ -34,8 +34,8 @@ def test_public_check_never_writes_to_the_client_filename(client, tmp_path, monk
     (tmp_path / "tmp").mkdir()
     for name in ["../escaped.py", (tmp_path / "absolute.py").as_posix()]:
         assert client.post("/check-public-source", files={"file": (name, CODE)}).status_code == 200
-    # both were written: next to the temp dir, and at the absolute path
-    assert not (tmp_path / "escaped.py").exists()
+    # both were written: next to the request's temp dir, and at the absolute path
+    assert list((tmp_path / "tmp").iterdir()) == []
     assert not (tmp_path / "absolute.py").exists()
 
 
@@ -70,6 +70,44 @@ def test_a_body_without_content_length_is_refused(client):
     assert resp.status_code == 411
 
 
+def test_transfer_encoding_is_refused_even_with_a_content_length(client):
+    # h11 frames such a body by Transfer-Encoding, so the declared length can't be trusted
+    resp = client.post("/analyze", content=b"x", headers={"transfer-encoding": "chunked", "content-length": "1"})
+    assert resp.status_code == 411
+
+
+def test_an_absurd_content_length_is_413_not_500(client):
+    resp = client.post("/analyze", content=b"x", headers={"content-length": "0" * 5000 + "1"})
+    assert resp.status_code == 413  # int() of over 4,300 digits raised ValueError: 500
+
+
+def test_a_function_over_the_node_limit_is_refused(client, monkeypatch):
+    monkeypatch.setattr(main, "MAX_FUNCTION_NODES", 10)
+    resp = _analyze(client, ("a.py", CODE), ("b.py", CODE))
+    assert resp.status_code == 413  # cost grows with function size, not bytes
+    assert "a.py: add() is too large" in resp.json()["detail"]
+
+
+def test_too_much_code_in_total_is_refused(client, monkeypatch):
+    monkeypatch.setattr(main, "MAX_TOTAL_NODES", 100)
+    tiny = b"".join(b"def f%d(): pass\n" % i for i in range(4))  # 4 functions, charged 30 nodes each
+    resp = _analyze(client, ("a.py", tiny), ("b.py", CODE))
+    assert resp.status_code == 413  # 2 files of 2,171 one-line functions peaked at 1.35 GB
+    assert "Too much code" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("path, slot", [("/analyze", "_analysis_slot"), ("/check-public-source", "_public_check_slot")])
+def test_a_second_concurrent_request_is_told_to_retry(client, path, slot):
+    files = [("files", ("a.py", CODE)), ("files", ("b.py", CODE))] if path == "/analyze" else {"file": ("a.py", CODE)}
+    getattr(main, slot).acquire()  # another request is running
+    try:
+        resp = client.post(path, files=files)
+    finally:
+        getattr(main, slot).release()
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "30"  # all ran at once: memory added up
+    assert client.post(path, files=files).status_code == 200
+
+
 def test_a_syntax_error_is_reported_not_scored_clean(client):
     resp = _analyze(client, ("ok.py", CODE), ("broken.py", b"def add(a, b:\n    return a + b\n"))
     assert resp.status_code == 400  # was a report calling the pair CLEAN
@@ -79,12 +117,34 @@ def test_a_syntax_error_is_reported_not_scored_clean(client):
 def test_a_non_utf8_file_is_reported(client):
     resp = _analyze(client, ("ok.py", CODE), ("latin1.py", "s = 'caf\xe9'\n".encode("latin-1")))
     assert resp.status_code == 400  # was 422 with the codec's message
-    assert resp.json()["detail"] == "latin1.py is not UTF-8 text."
+    assert resp.json()["detail"] == "latin1.py can't be parsed (invalid or missing encoding declaration)."
+    later = CODE + "s = 'caf\xe9'\n".encode("latin-1")  # past the lines a coding declaration may be on
+    resp = _analyze(client, ("ok.py", CODE), ("latin1.py", later))
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "latin1.py can't be decoded; save it as UTF-8."
+
+
+def test_a_coding_declaration_is_honoured(client):
+    latin1 = "# -*- coding: latin-1 -*-\n".encode() + CODE.replace(b"total", "caf\xe9".encode("latin-1"))
+    resp = _analyze(client, ("ok.py", CODE), ("latin1.py", latin1))
+    assert resp.status_code == 200 and "BLATANT" in resp.text  # Python accepts it, so should we
 
 
 def test_a_utf8_bom_is_accepted(client):
     resp = _analyze(client, ("ok.py", CODE), ("bom.py", b"\xef\xbb\xbf" + CODE))
     assert resp.status_code == 200
+    assert "BLATANT" in resp.text  # the BOM made the file unparseable, so it scored 0%
+
+
+def test_a_null_byte_error_has_no_line_none(client):
+    resp = _analyze(client, ("ok.py", CODE), ("nul.py", b"x = 1\x00\n"))
+    assert resp.status_code == 400 and "None" not in resp.json()["detail"]
+
+
+def test_crlf_sources_show_one_row_per_line(client):
+    crlf = CODE.replace(b"\n", b"\r\n")
+    resp = _analyze(client, ("a.py", crlf), ("b.py", crlf))
+    assert resp.text.count('<span class="ln">') == 6  # 3 lines each; on Windows CRLF became 6 rows each
 
 
 def test_too_deeply_nested_code_is_a_client_error(client):
@@ -128,3 +188,9 @@ def test_reports_still_work(client):
 
 def test_the_github_link_points_to_the_repository(client):
     assert 'href="https://github.com/Paarth01/plagiarism-detector"' in client.get("/").text
+
+
+def test_the_upload_page_shows_file_names_as_text(client):
+    page = client.get("/").text
+    assert "li.textContent = f.name" in page
+    assert "${f.name}</li>" not in page  # a file named <img src=x onerror=...>.py ran script

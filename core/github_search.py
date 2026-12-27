@@ -21,14 +21,21 @@ result rather than attempting a call that GitHub will just reject.
 
 from __future__ import annotations
 
+import logging
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import List, Optional
 
+import urllib.error
 import urllib.request
 import urllib.parse
 import json
+
+logger = logging.getLogger(__name__)
+_pace_lock = threading.Lock()
+_last_call = float("-inf")  # time.monotonic() of the last search, for search_fragments' pacing
 
 
 @dataclass
@@ -78,16 +85,20 @@ def search_fragment(fragment_text: str, language: str = "python", max_results: i
         },
     )
 
+    # The error text is shown to whoever uploaded the file, so it is a fixed message; the details go to the log.
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")
         if e.code == 403:
             return FragmentSearchResult(fragment_text, [], error="Rate limited by GitHub (10 req/min for code search) -- try again shortly")
-        return FragmentSearchResult(fragment_text, [], error=f"GitHub API error {e.code}: {body[:200]}")
-    except Exception as e:
-        return FragmentSearchResult(fragment_text, [], error=f"Request failed: {e}")
+        logger.warning("GitHub code search returned %s: %s", e.code, e.read()[:200])
+        if e.code == 401:
+            return FragmentSearchResult(fragment_text, [], error="GitHub rejected the server's token")
+        return FragmentSearchResult(fragment_text, [], error=f"GitHub returned an error (HTTP {e.code})")
+    except Exception:
+        logger.exception("GitHub code search failed")
+        return FragmentSearchResult(fragment_text, [], error="Couldn't reach GitHub")
 
     matches = [
         GitHubMatch(repo=item["repository"]["full_name"], path=item["path"], html_url=item["html_url"])
@@ -103,11 +114,15 @@ def search_fragments(fragments: List[str], language: str = "python", pause_secon
     cutting it exactly to 6s). This is deliberately sequential and slow
     -- there is no way to safely parallelize against a 10/min budget.
     """
+    global _last_call
     results = []
-    for i, fragment in enumerate(fragments):
-        if i > 0:
-            time.sleep(pause_seconds)
-        results.append(search_fragment(fragment, language))
+    for fragment in fragments:
+        # Paced across every caller in the process, not just within this call:
+        # concurrent checks share one token and one 10/min budget.
+        with _pace_lock:
+            time.sleep(max(0.0, _last_call + pause_seconds - time.monotonic()))
+            results.append(search_fragment(fragment, language))
+            _last_call = time.monotonic()
     return results
 
 

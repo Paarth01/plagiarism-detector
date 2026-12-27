@@ -103,7 +103,7 @@ def _cluster_graph_svg(members: List[str], similarity_lookup: Dict[frozenset, fl
     </svg>"""
 
 
-def _pair_section(result, id_a: str, id_b: str, index: int) -> str:
+def _pair_section(result, id_a: str, id_b: str, index: int, with_source: bool = True) -> str:
     ranges_a = [m.lines_a for m in result.matches]
     ranges_b = [m.lines_b for m in result.matches]
 
@@ -125,6 +125,21 @@ def _pair_section(result, id_a: str, id_b: str, index: int) -> str:
 
     verdict = _verdict(result.file_similarity)
 
+    if with_source:
+        sources = f"""<div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
+        <div>
+          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_a).upper()}</div>
+          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_a, ranges_a)}</div>
+        </div>
+        <div>
+          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_b).upper()}</div>
+          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_b, ranges_b)}</div>
+        </div>
+      </div>"""
+    else:
+        sources = ('<p style="color:var(--muted); font-size:13px;">Source omitted to keep the report small; '
+                   'the most similar pairs show theirs.</p>')
+
     return f"""
     <section class="pair-detail panel" id="pair-{index}" style="padding:24px; margin-top:16px;">
       <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:16px;">
@@ -138,21 +153,16 @@ def _pair_section(result, id_a: str, id_b: str, index: int) -> str:
         <thead><tr><th>{html.escape(id_a)} fn</th><th>{html.escape(id_b)} fn</th><th>Similarity</th><th>Match type</th></tr></thead>
         <tbody>{match_rows}</tbody>
       </table>
-      <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
-        <div>
-          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_a).upper()}</div>
-          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_a, ranges_a)}</div>
-        </div>
-        <div>
-          <div class="mono" style="font-size:11px; color:var(--muted); margin-bottom:8px; letter-spacing:0.05em;">{html.escape(id_b).upper()}</div>
-          <div class="code-panel" style="max-height:360px; overflow-y:auto;">{_highlighted_source(result.file_b, ranges_b)}</div>
-        </div>
-      </div>
+      {sources}
     </section>
     """
 
 
-def generate_html_report(batch: BatchResult, title: str = "Winnow Report") -> str:
+def generate_html_report(batch: BatchResult, title: str = "Winnow Report",
+                         max_source_lines: int | None = None) -> str:
+    """max_source_lines caps the source lines embedded across all pair sections
+    (each pair shows both files in full). Pairs come most similar first, so
+    those keep their source; None embeds every pair's."""
     similarity_lookup: Dict[frozenset, float] = {}
     for r in batch.pairwise:
         id_a = _id_from_path(r.file_a, batch.paths)
@@ -182,10 +192,17 @@ def generate_html_report(batch: BatchResult, title: str = "Winnow Report") -> st
     else:
         cluster_html = '<p style="color:var(--body);">No clusters formed — no pair crossed the review threshold.</p>'
 
-    pair_sections = "\n".join(
-        _pair_section(r, _id_from_path(r.file_a, batch.paths), _id_from_path(r.file_b, batch.paths), i)
-        for i, r in enumerate(batch.pairwise)
-    )
+    line_counts = {p: len(Path(p).read_text(encoding="utf-8").splitlines()) for p in batch.paths.values()}
+    budget = max_source_lines
+    sections = []
+    for i, r in enumerate(batch.pairwise):
+        lines = line_counts[r.file_a] + line_counts[r.file_b]
+        with_source = budget is None or lines <= budget
+        if with_source and budget is not None:
+            budget -= lines
+        sections.append(_pair_section(r, _id_from_path(r.file_a, batch.paths),
+                                      _id_from_path(r.file_b, batch.paths), i, with_source))
+    pair_sections = "\n".join(sections)
 
     n_clean = sum(1 for r in batch.pairwise if _verdict(r.file_similarity) == "CLEAN")
     n_flagged = len(batch.pairwise) - n_clean
@@ -239,5 +256,5 @@ if __name__ == "__main__":
     batch = run_batch_analysis(paths)
 
     html_content = generate_html_report(batch)
-    Path(args.output).write_text(html_content)
+    Path(args.output).write_text(html_content, encoding="utf-8")
     print(f"Report written to {args.output}")

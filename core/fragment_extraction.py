@@ -90,7 +90,7 @@ def extract_search_fragments(source: str, max_fragments: int = 5) -> List[Fragme
 
 if __name__ == "__main__":
     import sys
-    src = open(sys.argv[1]).read() if len(sys.argv) > 1 else '''
+    src = open(sys.argv[1], encoding="utf-8").read() if len(sys.argv) > 1 else '''
 def calculate_shipping_cost(weight, distance):
     if weight > 50:
         raise ValueError("Package exceeds maximum weight limit of 50kg")

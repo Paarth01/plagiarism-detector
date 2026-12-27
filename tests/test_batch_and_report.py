@@ -40,6 +40,17 @@ def test_html_report_contains_all_pairs_and_clusters():
     assert "RING 1" in report  # the one cluster that should form
 
 
+def test_html_report_source_budget_keeps_the_most_similar_pairs():
+    paths = {p.stem: str(p) for p in FIXTURES.glob("*.py")}
+    result = run_batch_analysis(paths)
+    top = result.pairwise[0]
+    budget = sum(len(Path(p).read_text(encoding="utf-8").splitlines()) for p in (top.file_a, top.file_b))
+    report = generate_html_report(result, max_source_lines=budget)
+    assert report.count('class="code-panel"') == 2  # every pair embedded both full sources
+    assert report.count("Source omitted") == len(result.pairwise) - 1
+    assert report.count("pair-detail") == len(result.pairwise)
+
+
 def test_html_report_highlights_matched_lines_only_for_matched_pairs():
     paths = {p.stem: str(p) for p in FIXTURES.glob("*.py")}
     result = run_batch_analysis(paths)

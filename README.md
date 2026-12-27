@@ -36,7 +36,7 @@ builds toward the layers that catch what the baseline misses.
       dependence edges, Weisfeiler-Lehman graph hashing for
       renaming/reordering-resistant structural fingerprinting
       (`core/pdg.py`, `scoring/pdg_score.py`) — see results below
-- [x] Unit tests — 27/27 passing (`tests/`)
+- [x] Unit tests — 73 passing (`tests/`), run in CI
 - [x] Benchmarked against real JPlag v5.1.0 (`benchmarks/run_jplag_benchmark.py`)
 - [ ] CodeBERT semantic embeddings — **blocked in this environment**
       (needs Hugging Face model weights, unreachable from this sandbox's
@@ -177,6 +177,39 @@ python3 api/main.py
 **Note on free-tier cold starts:** Render's free plan spins containers
 down after inactivity; the first request after idling can take ~30-60s
 while it spins back up. This is expected behavior, not a bug in the app.
+
+## Web app limits
+
+`/analyze` compares every pair of files, and every pair of functions across
+them, so a request's cost grows with the square of the code uploaded. Each
+request is bounded, by the AST nodes inside functions as well as by size,
+because a few kilobytes of code can hold thousands of tiny functions or one
+very long one. The limits can be changed with environment variables:
+
+| Variable | Default | What it limits |
+|---|---|---|
+| `WINNOW_MAX_FILES` | 50 | files per request |
+| `WINNOW_MAX_SOURCE_KB` | 200 | size of all files together |
+| `WINNOW_MAX_FUNCTION_NODES` | 2000 | AST nodes in one function (the sample submissions have 7–8 per line, so about 250 lines) |
+| `WINNOW_MAX_NODES` | 30000 | AST nodes in all functions together; each function counts as at least 30 |
+
+At the defaults, the slowest uploads built for testing (2 to 50 files of
+random code, long chains of dead assignments, hundreds of tiny functions)
+took 1–15 s and peaked at 115 MB on a laptop. A smaller instance is slower;
+lower `WINNOW_MAX_NODES` there. The CLI (`reports/html_report.py`) has no
+limits.
+
+Other responses:
+- **400** — a file can't be decoded or parsed; the message names the file
+  and line. Files are decoded the way Python does (a coding declaration or
+  BOM, else UTF-8).
+- **411** — the request has no `Content-Length`, or is chunked.
+- **413** — a limit above was exceeded; the message says which.
+- **503** (with `Retry-After: 30`) — another analysis, or another public
+  source check, is running. One of each runs at a time.
+
+A report embeds source code for the most similar pairs first, up to 20,000
+lines in total; the remaining pairs list their matched functions only.
 
 ## Feature: single-file public-source check
 
@@ -351,6 +384,7 @@ tests/
   test_core.py       # tokenizer/fingerprint/GST/union-find tests
   test_ast.py          # AST extraction + comparison tests
   test_batch_and_report.py  # clustering + HTML report tests
+  test_api.py          # web API: uploads, limits, error responses
   test_obfuscation_resistance.py  # locks in before/after obfuscation fixes,
                                     # documents the loop-conversion gap as
                                     # intentionally open, not a bug

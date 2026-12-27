@@ -1,7 +1,10 @@
 import random
 import sys
 import time
+import tracemalloc
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
@@ -98,6 +101,26 @@ def test_gst_is_fast_on_long_inputs():
     start = time.monotonic()
     greedy_string_tiling(a, b, min_match_length=5)
     assert time.monotonic() - start < 30  # the O(n*m*L) scan took minutes on inputs this size
+
+
+def test_gst_memory_stays_linear():
+    rng = random.Random(2)
+    # 4-byte characters, like the AST strings; no character in common, so this is one search
+    # whose first probe is at length 2000, where the dict of substrings peaked
+    a = "".join(rng.choice([chr(0xF0000 + k) for k in range(8)]) for _ in range(4000))
+    b = "".join(rng.choice([chr(0xF0100 + k) for k in range(8)]) for _ in range(4000))
+    tracemalloc.start()
+    try:
+        greedy_string_tiling(a, b, min_match_length=5)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 4_000_000  # keeping every length-2000 substring of b took about 16 MB
+
+
+def test_gst_rejects_a_min_match_length_below_one():
+    with pytest.raises(ValueError):
+        greedy_string_tiling("abc", "abc", min_match_length=0)  # tiled empty matches forever
 
 
 def test_union_find_clusters_transitively():

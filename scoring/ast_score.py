@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 
@@ -48,10 +49,16 @@ class ASTComparisonResult:
     file_similarity: float
 
 
+@lru_cache(maxsize=128)
+def _functions(source: str) -> Tuple[FunctionUnit, ...]:
+    # A batch compares each file with every other one; parse and normalise it once, not N-1 times.
+    return tuple(extract_functions(source))
+
+
 def compare_asts(path_a: str, path_b: str, gst_min_match: int = 5) -> ASTComparisonResult:
     src_a, src_b = Path(path_a).read_text(encoding="utf-8"), Path(path_b).read_text(encoding="utf-8")
-    funcs_a = extract_functions(src_a)
-    funcs_b = extract_functions(src_b)
+    funcs_a = _functions(src_a)
+    funcs_b = _functions(src_b)
 
     candidates: List[FunctionMatch] = []
     for fa in funcs_a:
