@@ -1,8 +1,9 @@
 """
-Combines the fingerprinting pre-filter (cheap, O(n)) with Greedy String
-Tiling refinement (precise, O(n*m) but only run on likely candidates) —
-this two-stage design is what makes the pipeline scale to a whole class's
-worth of submissions instead of just a single pair demo.
+Two-file comparison: the fingerprinting pre-filter (cheap, O(n)), then
+Greedy String Tiling refinement (precise, but only run on likely
+candidates). Used by this file's CLI and benchmarks/run_jplag_benchmark.py;
+the batch report and the web app use scoring/ast_score.py on every pair
+instead.
 """
 
 from __future__ import annotations
@@ -20,9 +21,9 @@ from gst import greedy_string_tiling                  # noqa: E402
 from ast_utils import read_source                     # noqa: E402
 
 
-# Thresholds roughly mirroring JPlag's published convention (0-5% = clean,
-# ~40%+ = warrants manual review, ~100% = blatant). Tune against your own
-# benchmark set once you have real submission data.
+# This project's own, uncalibrated thresholds (not a JPlag convention). The
+# pre-filter applies to the fingerprint Jaccard; the other two to the GST
+# (Dice) score. Tune against your own benchmark set once you have real data.
 PREFILTER_THRESHOLD = 0.15   # below this, don't bother running GST at all
 REVIEW_THRESHOLD = 0.40
 BLATANT_THRESHOLD = 0.80
@@ -63,10 +64,9 @@ def _verdict(score: float) -> str:
 
 
 def compare_batch(paths: List[str]) -> List[ComparisonResult]:
-    """All-pairs comparison across a submission set. This is the O(n^2)
-    pair count the fingerprint pre-filter exists to make tractable —
-    benchmark this against a naive 'GST every pair' approach for your
-    README's headline speed comparison."""
+    """All-pairs comparison across a submission set: the O(n^2) pair count
+    the fingerprint pre-filter exists to make tractable. Not used by the
+    batch report or the web app."""
     results = []
     for i in range(len(paths)):
         for j in range(i + 1, len(paths)):

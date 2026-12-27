@@ -2,16 +2,13 @@
 GitHub code search client.
 
 ============================= HONEST SCOPE NOTE =============================
-Confirmed empirically during development (not assumed from docs):
-  - Unauthenticated requests: shared 60/hour rate limit across this
-    sandbox's IP, already exhausted by two test calls. Unusable in practice.
-  - Authenticated requests (personal access token): 10 requests/minute
-    for the code search endpoint specifically. This means a single-file
-    check can realistically run 3-5 queries, not an exhaustive search.
+  - GitHub's code search endpoint requires authentication and allows 10
+    requests per minute (GitHub REST API docs, "REST API endpoints for
+    search"). So a single-file check can run a handful of queries, not an
+    exhaustive search.
   - GitHub's code search index covers PUBLIC repositories' default
     branches, files under 384KB. This is "public GitHub," not "the
-    internet" and not "academic papers" -- see the conversation that led
-    to this feature for why that distinction matters.
+    internet" and not "academic papers".
 
 This client REQUIRES a token (set as GITHUB_TOKEN in the environment) to
 do anything useful. Without one, it returns a clear "not configured"

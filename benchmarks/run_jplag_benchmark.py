@@ -2,18 +2,18 @@
 Benchmark: our Phase 1 (flat GST) and Phase 2 (AST) scores against real
 JPlag v5.1.0, run on the same submission set.
 
-This isn't a mocked comparison — it downloads and runs the actual JPlag
-jar (github.com/jplag/JPlag releases) as a subprocess, parses its real
+This isn't a mocked comparison — it runs the actual JPlag jar (downloaded
+from github.com/jplag/JPlag releases; see below) as a subprocess, parses its real
 JSON output, and prints it next to our own scores. Re-run this any time
 you add new test cases to keep the benchmark honest.
 
 Prerequisites:
-    - Java 17+ on PATH
-    - jplag-5.1.0-jar-with-dependencies.jar downloaded to this directory
+    - Java 21+ on PATH (JPlag v5.1.0 needs Java SE 21)
+    - jplag-5.1.0-jar-with-dependencies.jar saved as benchmarks/jplag.jar
       (see download command below)
 
 Usage:
-    curl -sL -o jplag.jar \\
+    curl -sL -o benchmarks/jplag.jar \\
         https://github.com/jplag/JPlag/releases/download/v5.1.0/jplag-5.1.0-jar-with-dependencies.jar
     python3 benchmarks/run_jplag_benchmark.py
 """

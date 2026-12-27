@@ -2,13 +2,11 @@
 Tests for core/fragment_extraction.py, core/github_search.py, and
 scoring/public_source_check.py.
 
-Deliberately scoped: none of these tests make a real GitHub API call.
-This project has no GitHub token to test with in its dev sandbox, and a
-test suite that silently skips or fakes network calls would be exactly
-the kind of "looks tested but isn't" gap this project's own CLAUDE.md
-warns against. What IS tested here: fragment selection logic
-(deterministic, verifiable) and the not-configured/error paths (which
-must degrade honestly, not silently).
+None of these tests call the real GitHub API (that would need a token
+and network access). The error paths and pacing are tested with urlopen or
+search_fragment(s) replaced by fakes, and no test checks a real search
+result. What IS tested: fragment selection, the not-configured path, error
+reporting and pacing.
 """
 
 import os

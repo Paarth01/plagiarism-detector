@@ -3,9 +3,11 @@ FastAPI service — the deployable front door to the whole pipeline.
 
 Routes:
     GET  /            upload form (full web UI)
-    POST /analyze      accepts 2+ .py files, runs Phase 1-3 batch analysis
-                        + normalization, returns the same HTML report
-                        reports/html_report.py generates locally
+    POST /analyze      accepts 2+ .py files, runs the function-level AST
+                        comparison (with normalization) on every pair plus
+                        Union-Find clustering, and returns the same HTML
+                        report reports/html_report.py generates locally
+    POST /check-public-source  checks one .py file against GitHub code search
     GET  /health        for Render's health check
 """
 
@@ -145,16 +147,16 @@ UPLOAD_BODY = """
   <!-- Hero -->
   <section style="text-align:center; max-width: 720px; margin: 0 auto 56px;">
     <div class="stat-callout" style="margin-bottom: 24px;">
-      <span class="dot"></span>Benchmarked against real JPlag v5.1.0
+      <span class="dot"></span>Built on the algorithms behind MOSS and JPlag
     </div>
     <h1 style="font-size:48px; font-weight:700; letter-spacing:-0.02em; line-height:1.05; margin-bottom:16px;">
       Find out what actually<br>matched — line by line.
     </h1>
     <p style="color:var(--body); font-size:16px; max-width: 560px; margin: 0 auto;">
-      Winnowing fingerprinting, AST structural comparison, and Program
-      Dependence Graph analysis — layered the way real plagiarism
-      detectors are, benchmarked against the real thing, honest about
-      what's still open.
+      Function-level AST comparison with compiler-style normalization,
+      over the Greedy String Tiling algorithm JPlag uses — with a report
+      that shows each pair's matched functions side by side, and honest
+      about what's still open.
     </p>
   </section>
 
@@ -232,12 +234,12 @@ UPLOAD_BODY = """
   <!-- How it works -->
   <section>
     <h2 style="text-align:center; font-size:28px; margin-bottom:8px;">Four layers, each catching what the last one misses</h2>
-    <p style="text-align:center; color:var(--body); font-size:14px; margin-bottom:40px;">Not a single algorithm — a pipeline, benchmarked layer by layer.</p>
+    <p style="text-align:center; color:var(--body); font-size:14px; margin-bottom:40px;">This page runs layers 02 and 03 on every pair of files; layers 01 and 04 are in the command-line tools.</p>
     <div style="display:flex; gap: 16px; flex-wrap: wrap;">
       <div class="panel" style="padding:20px; flex: 1 1 220px;">
         <div class="mono" style="font-size:11px; color:var(--match); letter-spacing:0.05em; margin-bottom:10px;">LAYER 01</div>
         <h3 style="font-size:15px; margin-bottom:8px;">Winnowing</h3>
-        <p style="color:var(--body); font-size:13px; margin:0;">K-gram fingerprinting, MOSS's core algorithm. Fast pre-filter across every pair.</p>
+        <p style="color:var(--body); font-size:13px; margin:0;">K-gram fingerprinting, MOSS's core algorithm. The two-file CLI's pre-filter.</p>
       </div>
       <div class="panel" style="padding:20px; flex: 1 1 220px;">
         <div class="mono" style="font-size:11px; color:var(--match); letter-spacing:0.05em; margin-bottom:10px;">LAYER 02</div>
@@ -252,7 +254,7 @@ UPLOAD_BODY = """
       <div class="panel" style="padding:20px; flex: 1 1 220px;">
         <div class="mono" style="font-size:11px; color:var(--match); letter-spacing:0.05em; margin-bottom:10px;">LAYER 04</div>
         <h3 style="font-size:15px; margin-bottom:8px;">PDG</h3>
-        <p style="color:var(--body); font-size:13px; margin:0;">Dependency-graph comparison via Weisfeiler-Lehman hashing.</p>
+        <p style="color:var(--body); font-size:13px; margin:0;">Dependency-graph comparison via Weisfeiler-Lehman hashing (scoring/pdg_score.py).</p>
       </div>
     </div>
   </section>
