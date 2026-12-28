@@ -43,9 +43,9 @@ run — nothing is asserted without evidence. Specifically:
 See the checklist near the top of `README.md` for the authoritative,
 up-to-date status. As of this file being written: Phases 1–5 are
 complete and tested (96 tests passing), except CodeBERT semantic
-embeddings, which were designed but never implemented because the
-sandboxed environment this project was built in has no network path to
-huggingface.co. That's the main thing left — see NEXT_STEPS.md.
+embeddings, which are designed but not implemented: they need the
+pretrained weights from huggingface.co. That's the main thing left — see
+NEXT_STEPS.md.
 
 ## Running things
 
@@ -72,10 +72,9 @@ kept current and is more detailed than repeating it here.
 
 ## Things NOT to do
 
-- Don't add dependencies that require downloading large model weights
-  without checking network access first (this bit the CodeBERT work —
-  see NEXT_STEPS.md for the right way to add it now that you likely have
-  real network access).
+- Don't add dependencies that download large model weights without first
+  checking the machine can reach the host that serves them; NEXT_STEPS.md
+  has the plan for adding CodeBERT.
 - Don't remove or "simplify away" the disclosed-limitation comments in
   `core/normalize.py` and `core/pdg.py` — they're load-bearing
   documentation, not dead comments.

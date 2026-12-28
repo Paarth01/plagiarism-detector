@@ -450,7 +450,7 @@ def render_public_source_report(result, filename: str) -> str:
     import html as html_lib
 
     if not result.configured:
-        body = f"""
+        body = """
         <nav class="nav">
           <div class="wordmark"><span class="dot"></span>Winnow</div>
           <a href="/" class="btn btn-ghost" style="font-size:13px; padding:8px 16px;">New comparison</a>
