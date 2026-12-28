@@ -1,8 +1,9 @@
 """
 PDG-based file comparison — same overall shape as scoring/ast_score.py
-(per-function matching, greedy bipartite pairing, size-weighted file
-score) but using PDG graph similarity instead of AST sequence tiling as
-the underlying per-function metric.
+(per-function matching, greedy bipartite pairing) but using PDG graph
+similarity instead of AST sequence tiling as the underlying per-function
+metric. Unlike ast_score.py, the file score is not size-weighted: it is the
+sum of matched similarities divided by the larger function count.
 
 This is meant to be used ALONGSIDE ast_score.py, not as a replacement:
 - AST/GST layer: precise, cheap, catches the vast majority of real

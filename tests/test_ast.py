@@ -4,7 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "core"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "scoring"))
 
-from ast_utils import extract_functions, serialize_structure
+from ast_utils import extract_functions
 from ast_score import compare_asts
 
 

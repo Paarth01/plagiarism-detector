@@ -1,68 +1,57 @@
 # NEXT_STEPS.md
 
-Actionable checklist, in order. Check items off as you go. This is a
-todo list, not documentation — see the repo's README.md and .claude/CLAUDE.md for the "why."
+What's left, in order. Last checked against the repo on 28 Dec 2026. This is a
+todo list, not documentation; see README.md and .claude/CLAUDE.md for the "why".
 
-## 1. Ship what's already built
+## Done
 
-- [ ] `git init`, `git add .`, `git commit -m "Phases 1-5 complete"`
-- [ ] Create a GitHub repo (`gh repo create plagiarism-detector --public`
-      or via github.com) and push
-- [ ] In Render: New + -> Blueprint -> connect the repo. It reads
-      `render.yaml` automatically.
-- [ ] **This is the first time the Dockerfile will actually be built** —
-      Docker wasn't available in the sandbox this was developed in, so
-      the app logic was tested by running the equivalent pip-install +
-      python3 commands directly, not via `docker build`. Watch the
-      build logs; fix anything Docker-specific that comes up.
-- [ ] Once live, smoke-test: `curl https://<your-app>.onrender.com/health`
-      and do one real upload through the UI using files from
-      `data/class_submissions/` — confirm the cluster result matches
-      what's documented in the README (alice/bob/carol/eve as one ring,
-      dave excluded).
+- [x] On GitHub with an MIT `LICENSE`.
+- [x] CI (`.github/workflows/tests.yml`) runs `pytest` on pushes to `main` and
+      on pull requests into it, builds the Docker image, and runs one analysis
+      inside the container.
+- [x] Stylometric layer: `core/style_features.py`, `scoring/style_score.py`.
+      The README's "Stylometric layer" section says what's tested and what's
+      illustrative only. Real calibration needs a labelled dataset; the module
+      docstring of `scoring/style_score.py` says what's missing.
 
-## 2. Build the CodeBERT semantic layer (the one undone piece)
+## 1. Deploy to Render (not done)
 
-This needs real internet access to huggingface.co, which you likely have
-now (the sandbox this project was built in didn't).
+There is no live URL yet: none in the README, and the repo's website field is
+empty.
+
+- [ ] In Render: New -> Blueprint -> connect the repo. It reads `render.yaml`;
+      the README's "Deploying to Render" section has the steps.
+- [ ] Smoke-test: `curl https://<your-app>.onrender.com/health`, then upload
+      the five files in `data/class_submissions/` through the UI. The CLI
+      (`python scoring/batch_analysis.py data/class_submissions`) puts alice,
+      bob, carol and eve in one ring and leaves dave out; the UI should match.
+- [ ] Add the live URL to the README and the repo's website field, and link it
+      from the portfolio site.
+
+## 2. Build the CodeBERT semantic layer (the one unbuilt layer)
+
+Downloading `microsoft/codebert-base` needs access to huggingface.co.
 
 - [ ] `pip install transformers torch`
-- [ ] Create `core/semantic.py` — implement the `embed()` function
-      already drafted in README.md's "Future work" section
-      (`microsoft/codebert-base`, mean-pooled hidden states)
-- [ ] Create `scoring/semantic_score.py` — mirror the exact shape of
-      `scoring/pdg_score.py` (per-function matching, greedy bipartite
-      pairing, size-weighted file score) so it's consistent with the
-      rest of the codebase
-- [ ] **Before claiming this works**, build 2-3 adversarial test cases
-      where two functions are logically equivalent but share almost no
-      syntactic structure (e.g. an iterative vs. recursive implementation
-      of the same algorithm) — the same way `data/pdg_tests/branch_swap.py`
-      was built to specifically stress-test the PDG layer. Put these in
-      `data/semantic_tests/`.
-- [ ] Benchmark honestly: does it actually beat PDG/AST/GST on those
-      cases? Write the real before/after numbers into a new
-      `tests/test_semantic.py`, following the pattern in
-      `tests/test_pdg.py`. If it doesn't help, that's worth documenting
-      too — don't force a good-looking number.
-- [ ] Check for false positives the same way every other layer was
-      checked: run it against genuinely different functions and confirm
-      it doesn't over-match.
-- [ ] Update `README.md`'s Phase 5 section with real results, following
-      the exact table format already used for the PDG results.
-
-## 3. ~~Optional: LLM-style-detection classifier~~ DONE
-
-Built. See `core/style_features.py`, `scoring/style_score.py`, and the
-"Stylometric layer" section in README.md for what's tested vs.
-illustrative-only. If you want to take this further (real calibration),
-that needs a real labeled dataset — see the honest scope note in
-`scoring/style_score.py`'s module docstring for exactly what's missing.
-
-## 4. Nice-to-haves (not required)
-
-- [ ] Add a LICENSE file (MIT is a reasonable default for a portfolio repo)
-- [ ] Add a GitHub Actions workflow to run `pytest` on every push (see
-      `.github/workflows/tests.yml` if it's already in the repo — check
-      before adding a duplicate)
-- [ ] Link the live Render URL from your portfolio site
+- [ ] Create `core/semantic.py` with the `embed()` function sketched in the
+      README's "Future work: CodeBERT semantic embeddings" section (the
+      mean-pooled last hidden state of `microsoft/codebert-base`), and compare
+      embeddings with cosine similarity as the sketch does.
+- [ ] Create `scoring/semantic_score.py` with the same per-function matching
+      and greedy bipartite pairing as `scoring/pdg_score.py`. Choose the file
+      score on purpose: `pdg_score.py` divides the summed match similarities by
+      the larger function count, so every function counts equally, while
+      `ast_score.py` weights functions by size.
+- [ ] **Before claiming it works**, add 2-3 adversarial cases to
+      `data/semantic_tests/`: pairs of functions that are logically equivalent
+      but share almost no syntax (e.g. an iterative and a recursive version of
+      the same algorithm), the way `data/pdg_tests/branch_swap.py` was built to
+      stress the PDG layer.
+- [ ] Benchmark honestly: does it beat PDG/AST/GST on those cases? Record the
+      real numbers in a new `tests/test_semantic.py`, following
+      `tests/test_pdg.py`. If it doesn't help, document that too; don't force a
+      good-looking number.
+- [ ] Check false positives the way every other layer was checked: run it on
+      genuinely different functions and confirm it doesn't over-match.
+- [ ] Add a results section to the README in the same table format as
+      "Phase 5: PDG layer results", and update the "Future work" section.

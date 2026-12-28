@@ -30,7 +30,7 @@ import sys
 import tokenize
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List
 
 sys.path.insert(0, str(Path(__file__).parent))
 from normalize import normalize  # noqa: E402
